@@ -1,6 +1,6 @@
 # AgentTempo
 
-![AgentTempo interface overview](public/agenttempo-cover.png)
+![AgentTempo human-project-task-agent hierarchy](public/agenttempo-cover-v5.png)
 
 AgentTempo is a local, human-first dashboard for coordinating multiple Codex sessions without turning the dashboard itself into another AI agent.
 
