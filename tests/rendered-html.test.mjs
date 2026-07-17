@@ -192,6 +192,7 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(server, /pageConnections\.size === 0/);
   assert.match(server, /15_000/);
   assert.match(liveRunner, /dev-live\.pid/);
+  assert.match(liveRunner, /spawn\(process\.execPath, \["--watch", "scripts\/codex-session-server\.mjs"\]/);
   assert.match(liveRunner, /child\.on\("exit"/);
   assert.match(launcher, /detached: true/);
   assert.match(launcher, /http:\/\/localhost:3000\//);

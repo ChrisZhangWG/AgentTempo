@@ -11,7 +11,7 @@ mkdirSync(stateDirectory, { recursive: true });
 writeFileSync(pidFile, `${process.pid}\n`);
 
 const children = [
-  spawn(process.execPath, ["scripts/codex-session-server.mjs"], { stdio: "inherit" }),
+  spawn(process.execPath, ["--watch", "scripts/codex-session-server.mjs"], { stdio: "inherit" }),
   spawn("npm", ["run", "dev"], { stdio: "inherit" }),
 ];
 
