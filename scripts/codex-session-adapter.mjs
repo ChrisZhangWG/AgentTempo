@@ -203,18 +203,26 @@ async function listFromAppServer(limit = DEFAULT_LIMIT) {
   }
 }
 
+export function recentLocalSessionDates(now = new Date(), days = RECENT_DAYS) {
+  const dates = [];
+  const cursor = new Date(now);
+  cursor.setHours(12, 0, 0, 0);
+  for (let offset = 0; offset < days; offset += 1) {
+    dates.push({
+      year: String(cursor.getFullYear()),
+      month: String(cursor.getMonth() + 1).padStart(2, "0"),
+      day: String(cursor.getDate()).padStart(2, "0"),
+    });
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return dates;
+}
+
 async function recentRolloutFiles(days = RECENT_DAYS) {
   const root = join(homedir(), ".codex", "sessions");
   const found = [];
-  const now = new Date();
-  for (let offset = 0; offset < days; offset += 1) {
-    const date = new Date(now.getTime() - offset * 86_400_000);
-    const dir = join(
-      root,
-      String(date.getUTCFullYear()),
-      String(date.getUTCMonth() + 1).padStart(2, "0"),
-      String(date.getUTCDate()).padStart(2, "0"),
-    );
+  for (const date of recentLocalSessionDates(new Date(), days)) {
+    const dir = join(root, date.year, date.month, date.day);
     try {
       const entries = await readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
@@ -225,7 +233,7 @@ async function recentRolloutFiles(days = RECENT_DAYS) {
         }
       }
     } catch {
-      // No sessions for this UTC date.
+      // No sessions for this local calendar date.
     }
   }
   return found.sort((a, b) => b.mtimeMs - a.mtimeMs);

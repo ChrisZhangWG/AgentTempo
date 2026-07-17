@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { currentTaskFromUserText } from "../scripts/codex-session-adapter.mjs";
+import { currentTaskFromUserText, recentLocalSessionDates } from "../scripts/codex-session-adapter.mjs";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -213,4 +213,19 @@ test("extracts a compact current task without calling AI", () => {
 `),
     "Show this task in AgentTempo",
   );
+});
+
+test("scans Codex rollout folders using the Mac local calendar date", () => {
+  const originalTimeZone = process.env.TZ;
+  try {
+    process.env.TZ = "Asia/Hong_Kong";
+    const dates = recentLocalSessionDates(new Date("2026-07-17T22:08:41.000Z"), 2);
+    assert.deepEqual(dates, [
+      { year: "2026", month: "07", day: "18" },
+      { year: "2026", month: "07", day: "17" },
+    ]);
+  } finally {
+    if (originalTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTimeZone;
+  }
 });
