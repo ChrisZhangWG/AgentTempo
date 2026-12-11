@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import { createReadStream, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
+
+import { remoteCodexSnapshot, remoteProjectsFromState } from "./agenttempo-core/remote-codex.mjs";
 
 const SOURCE_KINDS = [
   "cli",
@@ -20,10 +23,153 @@ const SOURCE_KINDS = [
   "unknown",
 ];
 
+export function isInternalGuardianSession(thread) {
+  const source = thread?.source;
+  if (!source || typeof source !== "object") return false;
+  const subagent = source.subagent ?? source.subAgent;
+  return subagent?.other === "guardian";
+}
+
+export function isInternalSpawnedSubagentSession(thread) {
+  const source = thread?.source;
+  if (!source || typeof source !== "object") return false;
+  const subagent = source.subagent ?? source.subAgent;
+  const spawn = subagent?.thread_spawn ?? subagent?.threadSpawn;
+  if (!spawn || typeof spawn !== "object") return false;
+  return typeof spawn.parent_thread_id === "string"
+    || typeof spawn.parentThreadId === "string"
+    || Number(spawn.depth) > 0;
+}
+
+export function isInternalAgentSession(thread) {
+  return isInternalGuardianSession(thread) || isInternalSpawnedSubagentSession(thread);
+}
+
 const DEFAULT_LIMIT = 40;
 const RECENT_DAYS = 7;
 const CURRENT_TASK_LIMIT = 180;
 const rolloutInspectionCache = new Map();
+const CODEX_GLOBAL_STATE_PATH = join(homedir(), ".codex", ".codex-global-state.json");
+
+export function rolloutThreadId(path) {
+  if (typeof path !== "string") return null;
+  const fileName = path.split(/[\\/]/).at(-1) ?? "";
+  // Continuation rollouts append a second UUID after the durable Session ID.
+  // The first UUID is therefore the only stable identity across resume files.
+  return fileName.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0] ?? null;
+}
+
+export function selectRetainedRolloutFiles(files, limit, retainedThreadIds = []) {
+  const retained = new Set(retainedThreadIds);
+  return files.filter((file, index) => index < limit || retained.has(rolloutThreadId(file.path)));
+}
+
+export function selectRetainedThreads(threads, limit, retainedThreadIds = []) {
+  const retained = new Set(retainedThreadIds);
+  return threads.filter((thread, index) => index < limit || retained.has(thread.id));
+}
+
+function rolloutEvidenceAt(thread) {
+  return Math.max(
+    (thread.recencyAt ?? 0) * 1000,
+    thread.latestUserMessageAt ?? 0,
+    thread.latestAgentActivityAt ?? 0,
+    thread.latestTaskStartedAt ?? 0,
+    thread.latestTaskCompletedAt ?? 0,
+  );
+}
+
+/** Keep one authoritative lifecycle record when a resumed Session has several rollout files. */
+export function latestSessionRollouts(threads) {
+  const latestById = new Map();
+  for (const thread of threads) {
+    const existing = latestById.get(thread.id);
+    if (!existing || rolloutEvidenceAt(thread) > rolloutEvidenceAt(existing)) latestById.set(thread.id, thread);
+  }
+  return [...latestById.values()].sort((left, right) => rolloutEvidenceAt(right) - rolloutEvidenceAt(left));
+}
+
+function normalizedProjectPath(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  return resolve(value.trim()).replace(/\/+$/, "");
+}
+
+function projectNameFromPath(path) {
+  return path.split("/").filter(Boolean).at(-1) ?? path;
+}
+
+export function codexProjectsFromState(state = {}, sessionRoots = []) {
+  const localProjects = state?.["local-projects"] && typeof state["local-projects"] === "object"
+    ? state["local-projects"]
+    : {};
+  const savedRoots = Array.isArray(state?.["electron-saved-workspace-roots"])
+    ? state["electron-saved-workspace-roots"]
+    : [];
+  const activeRoots = Array.isArray(state?.["active-workspace-roots"])
+    ? state["active-workspace-roots"]
+    : [];
+  const rootLabels = state?.["electron-workspace-root-labels"] && typeof state["electron-workspace-root-labels"] === "object"
+    ? state["electron-workspace-root-labels"]
+    : {};
+  const orderedProjectIds = [
+    ...(Array.isArray(state?.["project-order"]) ? state["project-order"] : []),
+    ...(Array.isArray(state?.["pinned-project-ids"]) ? state["pinned-project-ids"] : []),
+    ...Object.keys(localProjects),
+  ];
+
+  // local-projects is Codex's authoritative Project collection. Return one
+  // record per Codex Project, not one record per historical/session folder.
+  // This preserves Codex ordering and prevents inferred cwd values from
+  // creating duplicate AgentTempo Projects.
+  if (Object.keys(localProjects).length > 0) {
+    const projects = [];
+    const seenIds = new Set();
+    for (const projectId of [...new Set(orderedProjectIds)]) {
+      const project = localProjects[projectId];
+      if (!project || typeof project !== "object" || seenIds.has(projectId)) continue;
+      const roots = (Array.isArray(project.rootPaths) ? project.rootPaths : [])
+        .map(normalizedProjectPath)
+        .filter(Boolean);
+      if (roots.length === 0) continue;
+      seenIds.add(projectId);
+      projects.push({
+        id: typeof project.id === "string" ? project.id : projectId,
+        name: typeof project.name === "string" && project.name.trim() ? project.name.trim() : projectNameFromPath(roots[0]),
+        root: roots[0],
+        roots,
+      });
+    }
+    return [...projects, ...remoteProjectsFromState(state)];
+  }
+
+  // Older Codex versions may not expose local-projects. Only then use saved
+  // roots, active roots, and finally Session cwd values as a compatibility
+  // fallback; these results are not marked authoritative by the caller.
+  const candidates = [...savedRoots, ...activeRoots, ...sessionRoots];
+  const seenRoots = new Set();
+  return [...remoteProjectsFromState(state), ...candidates.flatMap((rawRoot) => {
+    const root = normalizedProjectPath(rawRoot);
+    if (!root || seenRoots.has(root)) return [];
+    seenRoots.add(root);
+    return [{
+      id: null,
+      name: typeof rootLabels[rawRoot] === "string" && rootLabels[rawRoot].trim()
+        ? rootLabels[rawRoot].trim()
+        : projectNameFromPath(root),
+      root,
+      roots: [root],
+    }];
+  })];
+}
+
+async function readCodexProjects(sessionRoots = []) {
+  try {
+    const state = JSON.parse(await readFile(CODEX_GLOBAL_STATE_PATH, "utf8"));
+    return { projects: codexProjectsFromState(state), authoritative: Boolean(state?.["local-projects"] && typeof state["local-projects"] === "object") };
+  } catch {
+    return { projects: codexProjectsFromState({}, sessionRoots), authoritative: false };
+  }
+}
 
 function messageText(entry) {
   const content = entry?.payload?.content;
@@ -31,12 +177,44 @@ function messageText(entry) {
   return content.map((item) => typeof item?.text === "string" ? item.text : "").join(" ").trim();
 }
 
+export function isHumanUserMessage(payload) {
+  if (payload?.type !== "message" || payload.role !== "user") return false;
+  const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
+  // Codex can record injected context as a user-role message before the real request.
+  if (Array.isArray(kinds)) return kinds.some((kind) => typeof kind === "string" && kind.startsWith("user."));
+  // Older rollouts lack kinds metadata but wrap the injected plugin/context block.
+  const text = Array.isArray(payload.content)
+    ? payload.content.map((item) => typeof item?.text === "string" ? item.text : "").join(" ").trim()
+    : "";
+  return !(text.startsWith("<recommended_plugins>") && text.endsWith("</environment_context>"));
+}
+
 export function currentTaskFromUserText(text) {
   if (typeof text !== "string" || !text.trim()) return null;
   let candidate = text.trim();
-  const requestMarker = "## My request for Codex:";
-  if (candidate.includes(requestMarker)) {
-    const request = candidate.slice(candidate.lastIndexOf(requestMarker) + requestMarker.length)
+  if (candidate.startsWith("<heartbeat>")) {
+    candidate = candidate.match(/<instructions>\s*([\s\S]*?)\s*<\/instructions>/)?.[1] ?? "Scheduled task running";
+  }
+  if (candidate.startsWith("<send_user_message_question_reply>")) {
+    const body = candidate.replace(/^<send_user_message_question_reply>\s*/, "").replace(/\s*<\/send_user_message_question_reply>$/, "");
+    try {
+      const replies = JSON.parse(body);
+      const answers = (Array.isArray(replies) ? replies : [replies]).flatMap((reply) => {
+        const answer = reply?.answer ?? reply?.response;
+        if (typeof answer === "string") return [answer];
+        if (Array.isArray(answer)) return answer.filter((value) => typeof value === "string");
+        return [];
+      });
+      candidate = answers.length ? answers.join(" · ") : "Replied to a question";
+    } catch { candidate = "Replied to a question"; }
+  }
+
+  const requestMarkers = ["## My request for Codex:", "## My request:"];
+  const requestMarker = requestMarkers
+    .map((marker) => ({ marker, index: candidate.lastIndexOf(marker) }))
+    .sort((left, right) => right.index - left.index)[0];
+  if (requestMarker.index >= 0) {
+    const request = candidate.slice(requestMarker.index + requestMarker.marker.length)
       .replace(/<image\b[\s\S]*?<\/image>/gi, " ")
       .trim();
     if (request) {
@@ -98,8 +276,45 @@ function appServerStatus(status) {
   return { state: "stale", reason: `App Server status: ${status.type}` };
 }
 
-async function listFromAppServer(limit = DEFAULT_LIMIT) {
-  const codexExecutable = process.env.CODEX_EXECUTABLE?.trim() || "codex";
+export function appServerThreadSnapshot(thread) {
+  return {
+    id: thread.id,
+    sessionId: thread.sessionId,
+    name: thread.name || thread.preview || "Untitled Codex thread",
+    preview: thread.preview || "",
+    cwd: thread.cwd || null,
+    projectId: thread.projectId ?? null,
+    source: thread.source,
+    recencyAt: thread.recencyAt ?? null,
+    nativeActivityAt: (thread.recencyAt ?? 0) * 1000,
+    rawStatus: thread.status,
+    ...appServerStatus(thread.status),
+  };
+}
+
+export function missingRetainedThreadIds(threads, retainedThreadIds = []) {
+  const listed = new Set(threads.map((thread) => thread.id));
+  return [...new Set(retainedThreadIds)].filter((threadId) => !listed.has(threadId));
+}
+
+export function appServerListLimit(limit, retainedCount) {
+  // Large pages can time out before Codex returns any sidebar titles.
+  // Missing linked Sessions are fetched individually below.
+  return Math.min(100, Math.max(limit, limit + retainedCount));
+}
+
+export function resolveCodexExecutable(configured = process.env.CODEX_EXECUTABLE?.trim()) {
+  if (configured && (!configured.includes("/") || existsSync(configured))) return configured;
+  return [
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+    "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+  ].find((path) => existsSync(path)) ?? "codex";
+}
+
+async function listFromAppServer(limit = DEFAULT_LIMIT, retainedThreadIds = []) {
+  const codexExecutable = resolveCodexExecutable();
   const child = spawn(codexExecutable, ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "pipe"],
     env: process.env,
@@ -164,7 +379,10 @@ async function listFromAppServer(limit = DEFAULT_LIMIT) {
 
     const result = await withTimeout(
       request("thread/list", {
-        limit,
+        // Include a wider recent page when AgentTempo has many durable links.
+        // This preserves Codex sidebar titles and reduces direct thread/read
+        // requests while the final adapter output remains capped below.
+        limit: appServerListLimit(limit, retainedThreadIds.length),
         archived: false,
         sourceKinds: SOURCE_KINDS,
         modelProviders: [],
@@ -174,20 +392,24 @@ async function listFromAppServer(limit = DEFAULT_LIMIT) {
       15000,
       "thread/list",
     );
+    const listedThreads = result?.data ?? [];
+    const missingThreadIds = missingRetainedThreadIds(listedThreads, retainedThreadIds);
+    const retainedThreads = (await mapWithConcurrency(missingThreadIds, 8, async (threadId) => {
+      try {
+        const readResult = await withTimeout(
+          request("thread/read", { threadId, includeTurns: false }),
+          8000,
+          `thread/read ${threadId}`,
+        );
+        return readResult?.thread ?? null;
+      } catch {
+        return null;
+      }
+    })).filter(Boolean);
 
     return {
       ok: true,
-      threads: (result?.data ?? []).map((thread) => ({
-        id: thread.id,
-        sessionId: thread.sessionId,
-        name: thread.name || thread.preview || "Untitled Codex thread",
-        preview: thread.preview || "",
-        cwd: thread.cwd || null,
-        source: thread.source,
-        recencyAt: thread.recencyAt ?? null,
-        rawStatus: thread.status,
-        ...appServerStatus(thread.status),
-      })),
+      threads: [...listedThreads, ...retainedThreads].map(appServerThreadSnapshot),
       nextCursor: result?.nextCursor ?? null,
     };
   } catch (error) {
@@ -203,84 +425,52 @@ async function listFromAppServer(limit = DEFAULT_LIMIT) {
   }
 }
 
-export function recentLocalSessionDates(now = new Date(), days = RECENT_DAYS) {
-  const dates = [];
-  const cursor = new Date(now);
-  cursor.setHours(12, 0, 0, 0);
-  for (let offset = 0; offset < days; offset += 1) {
-    dates.push({
-      year: String(cursor.getFullYear()),
-      month: String(cursor.getMonth() + 1).padStart(2, "0"),
-      day: String(cursor.getDate()).padStart(2, "0"),
-    });
-    cursor.setDate(cursor.getDate() - 1);
-  }
-  return dates;
+export function modifiedWithinRecentDays(mtimeMs, nowMs = Date.now(), days = RECENT_DAYS) {
+  return Number.isFinite(mtimeMs)
+    && mtimeMs >= nowMs - days * 24 * 60 * 60_000;
 }
 
-async function recentRolloutFiles(days = RECENT_DAYS) {
+async function recentRolloutFiles(days = RECENT_DAYS, retainedThreadIds = []) {
   const root = join(homedir(), ".codex", "sessions");
-  const found = [];
-  for (const date of recentLocalSessionDates(new Date(), days)) {
-    const dir = join(root, date.year, date.month, date.day);
-    try {
-      const entries = await readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith(".jsonl")) {
-          const path = join(dir, entry.name);
-          const info = await stat(path);
-          found.push({ path, mtimeMs: info.mtimeMs, size: info.size });
-        }
+  const retained = new Set(retainedThreadIds);
+  try {
+    const entries = await readdir(root, { recursive: true, withFileTypes: true });
+    const rolloutEntries = entries.filter((entry) => (
+      entry.isFile()
+      && entry.name.startsWith("rollout-")
+      && entry.name.endsWith(".jsonl")
+    ));
+    const nowMs = Date.now();
+    const inspected = await mapWithConcurrency(rolloutEntries, 16, async (entry) => {
+      try {
+        const path = join(entry.parentPath, entry.name);
+        const info = await stat(path);
+        return modifiedWithinRecentDays(info.mtimeMs, nowMs, days) || retained.has(rolloutThreadId(path))
+          ? { path, mtimeMs: info.mtimeMs, size: info.size }
+          : null;
+      } catch {
+        return null;
       }
-    } catch {
-      // No sessions for this local calendar date.
-    }
-  }
-  return found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-}
-
-function parseLines(text) {
-  const parsed = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      parsed.push(JSON.parse(line));
-    } catch {
-      // Ignore partially written or incompatible records.
-    }
-  }
-  return parsed;
-}
-
-function findLast(entries, predicate) {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (predicate(entries[index])) return entries[index];
-  }
-  return null;
-}
-
-function inferJsonlStatus(entries, mtimeMs) {
-  const taskStarted = findLast(entries, (entry) => entry.type === "event_msg" && entry.payload?.type === "task_started");
-  const taskComplete = findLast(entries, (entry) => entry.type === "event_msg" && entry.payload?.type === "task_complete");
-  const startedAt = taskStarted?.timestamp ? Date.parse(taskStarted.timestamp) : 0;
-  const completedAt = taskComplete?.timestamp ? Date.parse(taskComplete.timestamp) : 0;
-
-  const unresolvedAttentionCall = (() => {
-    const resolved = new Set();
-    for (const entry of entries) {
-      if (entry.type === "response_item" && entry.payload?.type === "custom_tool_call_output" && entry.payload?.call_id) {
-        resolved.add(entry.payload.call_id);
-      }
-    }
-    return findLast(entries, (entry) => {
-      const payload = entry.payload ?? {};
-      return entry.type === "response_item"
-        && (payload.type === "custom_tool_call" || payload.type === "function_call")
-        && ["request_user_input", "request_permissions"].includes(payload.name)
-        && payload.call_id
-        && !resolved.has(payload.call_id);
     });
-  })();
+    return inspected.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {
+    return [];
+  }
+}
+
+export function inferJsonlStatus(evidence, mtimeMs) {
+  const startedAt = evidence.latestTaskStartedAt;
+  const completedAt = evidence.latestTaskCompletedAt;
+  const latestUserMessageAt = evidence.latestUserMessageAt;
+  const latestAgentActivityAt = evidence.latestAgentActivityAt;
+  const lifecycle = {
+    latestTaskStartedAt: Number.isFinite(startedAt) ? startedAt : 0,
+    latestTaskCompletedAt: Number.isFinite(completedAt) ? completedAt : 0,
+    latestAgentActivityAt: Number.isFinite(latestAgentActivityAt) ? latestAgentActivityAt : 0,
+  };
+
+  const unresolvedAttentionCall = [...evidence.pendingAttentionCalls.values()]
+    .sort((a, b) => b.sequence - a.sequence)[0]?.entry ?? null;
 
   if (unresolvedAttentionCall) {
     return {
@@ -289,37 +479,120 @@ function inferJsonlStatus(entries, mtimeMs) {
         ? "JSONL shows an unresolved permission request"
         : "JSONL shows an unresolved user-input request",
       waitingKind: unresolvedAttentionCall.payload?.name === "request_permissions" ? "approval" : "userInput",
+      ...lifecycle,
+    };
+  }
+  // A stored rollout can receive a lifecycle `task_started` event when Codex
+  // restores or switches its runtime, without the user starting more work. Do
+  // not let that event overwrite a known completed result unless either a new
+  // user message or actual agent output follows it. Agent output is necessary
+  // evidence for delegated or internally resumed turns, which may legitimately
+  // run without appending another role=user message to the parent rollout.
+  const hasUserMessageSinceCompletion = latestUserMessageAt > completedAt;
+  const hasAgentActivitySinceStart = latestAgentActivityAt > startedAt;
+  if (completedAt > 0 && startedAt > completedAt && !hasUserMessageSinceCompletion && !hasAgentActivitySinceStart) {
+    return {
+      state: "completed",
+      reason: "JSONL contains task_complete; later task_started had no new user message or agent activity",
+      completionScope: "turn",
+      ...lifecycle,
     };
   }
   if (startedAt > completedAt) {
     const ageMs = Date.now() - mtimeMs;
     if (ageMs < 10 * 60_000) {
-      return { state: "running", reason: "Latest turn started and has no task_complete event" };
+      return { state: "running", reason: "Latest turn started and has no task_complete event", ...lifecycle };
     }
-    return { state: "stale", reason: "Turn has no completion event and the rollout stopped updating" };
+    return { state: "stale", reason: "Turn has no completion event and the rollout stopped updating", ...lifecycle };
   }
   if (completedAt > 0) {
-    return { state: "completed", reason: "JSONL contains task_complete", completionScope: "turn" };
+    return { state: "completed", reason: "JSONL contains task_complete", completionScope: "turn", ...lifecycle };
   }
-  return { state: "stale", reason: "No reliable task lifecycle event found" };
+  return { state: "stale", reason: "No reliable task lifecycle event found", ...lifecycle };
 }
 
 async function inspectRollout(file) {
-  const content = await readFile(file.path, "utf8");
-  const entries = parseLines(content);
-  const meta = entries.find((entry) => entry.type === "session_meta")?.payload ?? {};
-  const userMessages = entries.filter((entry) => {
-    const payload = entry.payload ?? {};
-    return entry.type === "response_item" && payload.type === "message" && payload.role === "user";
+  const evidence = {
+    meta: {},
+    firstUserText: "",
+    latestUserText: "",
+    latestUserMessageAt: 0,
+    latestMessageAt: 0,
+    latestAgentActivityAt: 0,
+    latestTaskStartedAt: 0,
+    latestTaskCompletedAt: 0,
+    pendingAttentionCalls: new Map(),
+    sequence: 0,
+  };
+  const lines = createInterface({
+    input: createReadStream(file.path, { encoding: "utf8" }),
+    crlfDelay: Infinity,
   });
-  const userText = messageText(userMessages[0]);
-  const currentTask = currentTaskFromUserText(messageText(userMessages.at(-1)));
-  const status = inferJsonlStatus(entries, file.mtimeMs);
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      // Ignore a partially written final line or an incompatible record.
+      continue;
+    }
+    evidence.sequence += 1;
+    const payload = entry.payload ?? {};
+    if (entry.type === "session_meta" && !evidence.meta.id) evidence.meta = payload;
+    if (entry.type === "event_msg" && payload.type === "task_started") {
+      const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
+      if (Number.isFinite(timestamp)) evidence.latestTaskStartedAt = timestamp;
+    }
+    if (entry.type === "event_msg" && payload.type === "task_complete") {
+      const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
+      if (Number.isFinite(timestamp)) evidence.latestTaskCompletedAt = timestamp;
+    }
+    if (entry.type !== "response_item") continue;
+    const humanMessage = isHumanUserMessage(payload);
+    if (humanMessage || (payload.type === "message" && payload.role === "assistant")) {
+      const timestamp = Date.parse(entry.timestamp);
+      if (Number.isFinite(timestamp)) evidence.latestMessageAt = Math.max(evidence.latestMessageAt, timestamp);
+    }
+    if (humanMessage) {
+      const text = messageText(entry);
+      if (!evidence.firstUserText) evidence.firstUserText = text;
+      evidence.latestUserText = text;
+      const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
+      evidence.latestUserMessageAt = Number.isFinite(timestamp) ? timestamp : 0;
+    } else {
+      const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
+      if (Number.isFinite(timestamp)) evidence.latestAgentActivityAt = timestamp;
+    }
+    if (
+      (payload.type === "custom_tool_call_output" || payload.type === "function_call_output")
+      && payload.call_id
+    ) {
+      evidence.pendingAttentionCalls.delete(payload.call_id);
+    }
+    if (
+      (payload.type === "custom_tool_call" || payload.type === "function_call")
+      && ["request_user_input", "request_permissions"].includes(payload.name)
+      && payload.call_id
+    ) {
+      evidence.pendingAttentionCalls.set(payload.call_id, { entry, sequence: evidence.sequence });
+    }
+  }
+
+  const meta = evidence.meta;
+  const userText = evidence.firstUserText;
+  const firstTask = currentTaskFromUserText(userText);
+  const currentTask = currentTaskFromUserText(evidence.latestUserText);
+  const status = inferJsonlStatus(evidence, file.mtimeMs);
   return {
-    id: meta.id || file.path.match(/([0-9a-f]{8}-[0-9a-f-]{27,})\.jsonl$/i)?.[1] || file.path,
-    name: userText || "Untitled Codex thread",
+    id: meta.id || rolloutThreadId(file.path) || file.path,
+    name: firstTask || "Untitled Codex thread",
     preview: userText,
     currentTask,
+    attachedThread: meta.attached_thread === true,
+    forkedFromId: meta.forked_from_id ?? null,
+    latestUserMessageAt: evidence.latestUserMessageAt,
+    latestMessageAt: evidence.latestMessageAt,
     cwd: meta.cwd || null,
     source: meta.source || null,
     recencyAt: Math.floor(file.mtimeMs / 1000),
@@ -328,7 +601,7 @@ async function inspectRollout(file) {
   };
 }
 
-async function inspectRolloutCached(file) {
+export async function inspectRolloutCached(file) {
   const cached = rolloutInspectionCache.get(file.path);
   if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) return cached.thread;
   const thread = await inspectRollout(file);
@@ -336,7 +609,7 @@ async function inspectRolloutCached(file) {
   return thread;
 }
 
-async function mapWithConcurrency(items, concurrency, mapper) {
+export async function mapWithConcurrency(items, concurrency, mapper) {
   const results = new Array(items.length);
   let nextIndex = 0;
   async function worker() {
@@ -349,9 +622,9 @@ async function mapWithConcurrency(items, concurrency, mapper) {
   return results;
 }
 
-async function listFromJsonl(limit = DEFAULT_LIMIT) {
+async function listFromJsonl(limit = DEFAULT_LIMIT, retainedThreadIds = []) {
   try {
-    const files = (await recentRolloutFiles()).slice(0, limit).sort((a, b) => {
+    const files = selectRetainedRolloutFiles(await recentRolloutFiles(RECENT_DAYS, retainedThreadIds), limit, retainedThreadIds).sort((a, b) => {
       const stateRank = (file) => {
         const state = rolloutInspectionCache.get(file.path)?.thread?.state;
         return state === "running" ? 0 : state === "waiting" ? 1 : state === "completed" ? 2 : 3;
@@ -372,7 +645,7 @@ async function listFromJsonl(limit = DEFAULT_LIMIT) {
         };
       }
     });
-    return { ok: true, threads };
+    return { ok: true, threads: latestSessionRollouts(threads) };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error), threads: [] };
   }
@@ -380,7 +653,13 @@ async function listFromJsonl(limit = DEFAULT_LIMIT) {
 
 export async function refreshPrioritySessions(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.threads)) return snapshot;
-  const priorityThreads = snapshot.threads.filter((thread) => ["running", "waiting"].includes(thread.state) && thread.rolloutPath);
+  // Reinspect stale records as part of the fast refresh too. A thread can be
+  // reported as notLoaded by the short-lived App Server while its rollout is
+  // still being written, or it can gain a task_complete event after the
+  // previous snapshot. Leaving stale records to the slower background pass
+  // makes a gray dot appear stuck even though reliable local evidence is now
+  // available.
+  const priorityThreads = snapshot.threads.filter((thread) => ["running", "waiting", "stale"].includes(thread.state) && thread.rolloutPath);
   const updates = new Map();
   await mapWithConcurrency(priorityThreads, 4, async (thread) => {
     try {
@@ -394,9 +673,15 @@ export async function refreshPrioritySessions(snapshot) {
   const threads = snapshot.threads.map((thread) => {
     const refreshed = updates.get(thread.id);
     if (!refreshed) return thread;
-    const { state, reason, waitingKind, completionScope, recencyAt, currentTask } = refreshed;
-    return { ...thread, state, reason, waitingKind, completionScope, recencyAt, currentTask };
-  });
+    const {
+      state, reason, waitingKind, completionScope, recencyAt, currentTask,
+      attachedThread, forkedFromId, latestUserMessageAt, latestMessageAt, latestTaskStartedAt, latestTaskCompletedAt,
+    } = refreshed;
+    return {
+      ...thread, state, reason, waitingKind, completionScope, recencyAt, currentTask,
+      attachedThread, forkedFromId, latestUserMessageAt, latestMessageAt, latestTaskStartedAt, latestTaskCompletedAt,
+    };
+  }).filter((thread) => thread.attachedThread !== true);
   const counts = threads.reduce((result, thread) => {
     result[thread.state] = (result[thread.state] ?? 0) + 1;
     return result;
@@ -410,7 +695,7 @@ export async function refreshPrioritySessions(snapshot) {
   };
 }
 
-function mergeSources(appServer, jsonl) {
+export function mergeSources(appServer, jsonl) {
   const byId = new Map();
   for (const thread of jsonl.threads) {
     byId.set(thread.id, { ...thread, evidence: ["jsonl"] });
@@ -431,23 +716,31 @@ function mergeSources(appServer, jsonl) {
       evidence: [...new Set([...(existing?.evidence ?? []), "appServer"])],
     });
   }
-  return [...byId.values()].sort((a, b) => (b.recencyAt ?? 0) - (a.recencyAt ?? 0));
+  return [...byId.values()]
+    .filter((thread) => !isInternalAgentSession(thread) && thread.attachedThread !== true)
+    .sort((a, b) => (b.recencyAt ?? 0) - (a.recencyAt ?? 0));
 }
 
-export async function inspectCodexSessions({ limit = DEFAULT_LIMIT } = {}) {
-  const [appServer, jsonl] = await Promise.all([
-    listFromAppServer(limit),
-    listFromJsonl(limit),
+export async function inspectCodexSessions({ limit = DEFAULT_LIMIT, retainedThreadIds = [] } = {}) {
+  const [appServer, jsonl, remote] = await Promise.all([
+    listFromAppServer(limit, retainedThreadIds),
+    listFromJsonl(limit, retainedThreadIds),
+    remoteCodexSnapshot().catch((error) => ({ threads: [], sources: [{ ok: false, error: error.message }] })),
   ]);
-  const threads = mergeSources(appServer, jsonl).slice(0, limit);
+  const remoteIds = new Set(remote.threads.map((thread) => thread.id));
+  const threads = [...selectRetainedThreads(mergeSources(appServer, jsonl), limit, retainedThreadIds).filter((thread) => !remoteIds.has(thread.id)), ...remote.threads];
   const counts = threads.reduce((result, thread) => {
     result[thread.state] = (result[thread.state] ?? 0) + 1;
     return result;
   }, {});
+  const projectSnapshot = await readCodexProjects(threads.map((thread) => thread.cwd).filter(Boolean));
   return {
     generatedAt: new Date().toISOString(),
     counts,
+    projects: projectSnapshot.projects,
+    projectsAuthoritative: projectSnapshot.authoritative,
     sources: {
+      remote: remote.sources,
       appServer: { ok: appServer.ok, count: appServer.threads.length, error: appServer.error },
       jsonl: { ok: jsonl.ok, count: jsonl.threads.length, error: jsonl.error },
     },

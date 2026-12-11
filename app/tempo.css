@@ -1,0 +1,1010 @@
+/* ==========================================================================
+   AgentTempo — board design system
+   Replaces studio.css, session-signals.css, polish.css, microinteractions.css
+   and studio-workspace.css. globals.css stays underneath as the base for the
+   legacy workspace and modals.
+
+   Principles
+   - Calm surfaces. Colour is reserved for session state (needs you / running /
+     unread) and never used as decoration.
+   - Density without clutter: one session = one compact two-line row. Secondary
+     controls appear on hover / focus (and are always visible on touch).
+   - Motion explains cause and effect, stays under ~250ms, uses a strong
+     ease-out for anything entering or leaving, and never on high-frequency
+     actions. Everything respects prefers-reduced-motion.
+   ========================================================================== */
+
+/* ---------- Tokens ------------------------------------------------------- */
+:root, html[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f6f6f4;
+  --surface: #ffffff;
+  --sidebar: #fbfbfa;
+  --ink: #1c1c1a;
+  --ink-secondary: #464643;
+  --muted: #6d6d68;
+  --quiet: #9a9a94;
+  --line: #e8e8e4;
+  --line-strong: #d6d6d1;
+  --hover: #f3f3f0;
+  --selected: #ebebe7;
+  --blue: #2e6ad6;
+  --blue-strong: #2356b4;
+  --blue-soft: #edf2fc;
+  --green: #1b7d47;
+  --green-soft: #e8f4ec;
+  --orange: #b45309;
+  --orange-soft: #fcf1e4;
+  --purple: #6d5bb0;
+  --purple-soft: #f1eefa;
+  --red: #c2413a;
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 2px rgb(20 20 15 / .03);
+  --shadow-card-hover: 0 0 0 1px var(--line-strong), 0 6px 16px -8px rgb(20 20 15 / .12);
+  --shadow-pop: 0 0 0 1px rgb(20 20 15 / .07), 0 12px 32px -8px rgb(20 20 15 / .18), 0 3px 8px -2px rgb(20 20 15 / .06);
+  --scrim: rgb(24 24 20 / .16);
+  --toast-bg: #1c1c1a;
+  --toast-ink: #f4f4f2;
+  --toast-accent: #9fc0ff;
+  --drop-edge: color-mix(in srgb, var(--blue) 38%, transparent);
+  --drop-hatch: repeating-linear-gradient(135deg, color-mix(in srgb, var(--blue) 9%, transparent) 0 1px, transparent 1px 7px), color-mix(in srgb, var(--blue) 3%, transparent);
+  --shadow-lift: 0 0 0 1px rgb(20 20 15 / .06), 0 22px 44px -14px rgb(20 20 15 / .32), 0 6px 14px -4px rgb(20 20 15 / .12);
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #111112;
+  --surface: #19191b;
+  --sidebar: #161618;
+  --ink: #ededeb;
+  --ink-secondary: #c4c4bf;
+  --muted: #9a9a95;
+  --quiet: #6c6c68;
+  --line: #262628;
+  --line-strong: #353538;
+  --hover: #212123;
+  --selected: #29292c;
+  --blue: #86acff;
+  --blue-strong: #a8c3ff;
+  --blue-soft: #1c2536;
+  --green: #66c48f;
+  --green-soft: #16271d;
+  --orange: #f0a458;
+  --orange-soft: #2c2016;
+  --purple: #b9a7f5;
+  --purple-soft: #241f36;
+  --red: #ff7d74;
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / .3);
+  --shadow-card-hover: 0 0 0 1px var(--line-strong), 0 8px 20px -8px rgb(0 0 0 / .6);
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / .08), 0 16px 40px -8px rgb(0 0 0 / .7), 0 3px 8px rgb(0 0 0 / .4);
+  --scrim: rgb(0 0 0 / .45);
+  --toast-bg: #ededeb;
+  --toast-ink: #19191b;
+  --toast-accent: #2356b4;
+  --drop-edge: color-mix(in srgb, var(--blue) 45%, transparent);
+  --drop-hatch: repeating-linear-gradient(135deg, color-mix(in srgb, var(--blue) 14%, transparent) 0 1px, transparent 1px 7px), color-mix(in srgb, var(--blue) 5%, transparent);
+  --shadow-lift: 0 0 0 1px rgb(255 255 255 / .1), 0 24px 48px -12px rgb(0 0 0 / .8), 0 6px 14px rgb(0 0 0 / .45);
+}
+html[data-theme="comfort"] {
+  color-scheme: light;
+  --canvas: #e6ebdd; --surface: #f3f5eb; --sidebar: #edf1e4;
+  --ink: #2d382c; --ink-secondary: #45503e; --muted: #5f6b59; --quiet: #869180;
+  --line: #d4dbc9; --line-strong: #b9c4ac; --hover: #e9eee0; --selected: #dde5d2;
+  --blue: #3a6780; --blue-strong: #2c5a72; --blue-soft: #e0e9e4;
+  --green: #3f6a3e; --green-soft: #e1ebd7; --orange: #8b5f20; --orange-soft: #f0e7d0;
+  --purple: #6b5b85; --purple-soft: #ebe6ef; --red: #a8483f;
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 2px rgb(40 50 30 / .04);
+  --shadow-card-hover: 0 0 0 1px var(--line-strong), 0 6px 16px -8px rgb(40 50 30 / .14);
+  --shadow-pop: 0 0 0 1px rgb(40 50 30 / .1), 0 12px 32px -8px rgb(40 50 30 / .22);
+  --scrim: rgb(40 50 30 / .16); --toast-bg: #2d382c; --toast-ink: #f3f5eb; --toast-accent: #b9d7c4;
+}
+html[data-theme="hkul"] {
+  color-scheme: light;
+  --canvas: #f4f4ee; --surface: #fffffb; --sidebar: #f9f9f4;
+  --ink: #233830; --ink-secondary: #3e5448; --muted: #627366; --quiet: #8a968a;
+  --line: #e1e6dc; --line-strong: #c9d3c5; --hover: #f1f4ec; --selected: #e5ebdf;
+  --blue: #2f6599; --blue-strong: #245a8d; --blue-soft: #eaf1f7;
+  --green: #2f6b4b; --green-soft: #e8f1e8; --orange: #8a5c1f; --orange-soft: #f7efdd;
+  --purple: #64568a; --purple-soft: #efecf5; --red: #a8433a;
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 2px rgb(30 50 40 / .03);
+  --shadow-card-hover: 0 0 0 1px var(--line-strong), 0 6px 16px -8px rgb(30 50 40 / .14);
+  --shadow-pop: 0 0 0 1px rgb(30 50 40 / .08), 0 12px 32px -8px rgb(30 50 40 / .2);
+  --scrim: rgb(30 50 40 / .14); --toast-bg: #233830; --toast-ink: #fffffb; --toast-accent: #b6d0ea;
+}
+:root {
+  /* Legacy aliases still referenced by globals.css and inline styles. */
+  --studio-hover: var(--hover);
+  --studio-selected: var(--selected);
+  --studio-shadow: var(--shadow-pop);
+  --project-color: var(--muted);
+  --project-soft: var(--hover);
+
+  --topbar-h: 52px;
+  --rail-w: 320px;
+  --radius-card: 12px;
+  --radius-row: 8px;
+  --radius-control: 7px;
+
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
+  --ease-drawer: cubic-bezier(.32, .72, 0, 1);
+  --t-fast: 120ms;
+  --t-base: 180ms;
+  --t-slow: 240ms;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+/* ---------- Base --------------------------------------------------------- */
+html body {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  letter-spacing: -.003em;
+  color: var(--ink);
+  background: var(--canvas);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+html #studio-app .sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+html #studio-app :is(button, a, summary, input, select, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue) 70%, transparent);
+  outline-offset: 1px;
+}
+html #studio-app :is(.overview-content-search input, .studio-project-find input):focus-visible { outline: none; }
+html #studio-app input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+html #studio-app ::selection { background: color-mix(in srgb, var(--blue) 22%, transparent); }
+html #studio-app * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+html #studio-app kbd {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px;
+  border-radius: 4px; background: var(--selected); color: var(--muted);
+  font: 500 10.5px/1 var(--font-ui); letter-spacing: 0;
+}
+html #studio-app .task-action-svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Generic quiet icon button used across the board. */
+html #studio-app :is(.overview-project-icon-action, .studio-row-hide, .studio-row-more, .overview-open-button, .studio-rail-open, .overview-session-more > summary, .studio-sheet-close) {
+  display: grid; place-items: center; flex: none;
+  width: 26px; height: 26px; min-width: 26px; min-height: 26px; padding: 0; margin: 0;
+  border: 0; border-radius: 6px; background: transparent; box-shadow: none;
+  color: var(--muted); text-decoration: none; cursor: pointer; list-style: none;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-fast) var(--ease-out);
+}
+html #studio-app :is(.overview-project-icon-action, .studio-row-hide, .studio-row-more, .overview-open-button, .studio-rail-open, .overview-session-more > summary, .studio-sheet-close):hover {
+  background: var(--selected); color: var(--ink);
+}
+html #studio-app :is(.overview-project-icon-action, .studio-row-hide, .studio-row-more, .overview-open-button, .studio-rail-open, .overview-session-more > summary, .studio-sheet-close):active { transform: scale(.92); }
+html #studio-app :is(.overview-project-icon-action, .studio-row-hide, .studio-row-more, .overview-open-button, .studio-rail-open):disabled { opacity: .4; cursor: default; transform: none; }
+html #studio-app :is(.studio-row-more, .overview-session-more > summary) svg { width: 16px; height: 16px; fill: currentColor; }
+html #studio-app .overview-session-more > summary::-webkit-details-marker { display: none; }
+
+/* ---------- App shell & top bar ----------------------------------------- */
+html #studio-app .app-shell { height: 100dvh; overflow: hidden; background: var(--canvas); }
+html #studio-app .topbar {
+  position: sticky; top: 0; z-index: 55;
+  height: var(--topbar-h); padding: 0 16px 0 18px;
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: saturate(180%) blur(14px); -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid var(--line); box-shadow: none;
+}
+html #studio-app .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+html #studio-app .brand-mark {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0 1px 1px 0;
+  border-radius: 7px; background: var(--ink); color: var(--surface); box-shadow: none;
+  font-size: 13px; font-weight: 650; letter-spacing: -.06em;
+}
+html #studio-app .brand > div { display: flex; flex-direction: column; line-height: 1.15; }
+html #studio-app .brand strong { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+html #studio-app .brand .save-status { margin-top: 2px; font-size: 11px; color: var(--quiet); transition: color var(--t-base) ease; }
+html #studio-app .brand .save-status[data-state="saving"] { color: var(--muted); }
+html #studio-app .brand .save-status[data-state="error"],
+html #studio-app .brand .save-status[data-state="unavailable"] { color: var(--red); }
+
+html #studio-app .studio-project-controls { display: flex; align-items: center; gap: 6px; margin-left: 10px; }
+html #studio-app .studio-project-controls button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 30px; min-height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-control);
+  background: transparent; color: var(--ink-secondary); font: 500 12.5px/1 var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-fast) var(--ease-out);
+}
+html #studio-app .studio-project-controls button:hover,
+html #studio-app .studio-project-controls button[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+html #studio-app .studio-project-controls button:active { transform: scale(.97); }
+html #studio-app .studio-project-controls button:disabled { opacity: .5; cursor: default; }
+/* "Find project" reads as a search field, the most common entry point. */
+html #studio-app .studio-project-controls > button:first-child {
+  min-width: 200px; justify-content: space-between; padding: 0 6px 0 10px;
+  background: var(--hover); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line);
+}
+html #studio-app .studio-project-controls > button:first-child::before {
+  content: ""; width: 14px; height: 14px; margin-right: -2px; flex: none; background: currentColor; opacity: .8;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m16 16 4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m16 16 4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+html #studio-app .studio-project-controls > button:first-child kbd { margin-left: auto; }
+html #studio-app .studio-project-controls > button:first-child:hover { box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--hover); }
+html #studio-app .studio-project-drop-target { display: flex; }
+html #studio-app .studio-project-toggle { scale: var(--project-toggle-scale, 1); transition: scale 110ms ease-out, background-color var(--t-fast) ease; }
+html #studio-app .studio-project-toggle svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.6; }
+html #studio-app .studio-project-toggle > span[aria-hidden] { font-size: 11px; color: var(--quiet); transition: transform var(--t-base) var(--ease-out); }
+html #studio-app .studio-project-toggle[aria-expanded="true"] > span[aria-hidden] { transform: rotate(180deg); }
+html #studio-app .studio-project-toggle.studio-project-drop-over { background: var(--blue-soft); color: var(--blue-strong); box-shadow: inset 0 0 0 1.5px var(--blue); }
+
+html #studio-app .focus-summary { justify-self: end; display: flex; align-items: center; gap: 9px; min-width: 0; }
+html #studio-app .focus-summary > div { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+html #studio-app .focus-summary strong { font-size: 12px; font-weight: 500; color: var(--ink-secondary); white-space: nowrap; }
+html #studio-app .focus-summary span { font-size: 11px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html #studio-app .pulse {
+  position: relative; width: 7px; height: 7px; flex: none; border-radius: 50%;
+  background: var(--quiet); box-shadow: none; animation: none;
+}
+html #studio-app .pulse.active { background: var(--green); }
+html #studio-app .pulse.active::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%;
+  border: 1.5px solid var(--green); opacity: 0; animation: at-breathe 2.8s var(--ease-out) infinite;
+}
+@keyframes at-breathe { 0% { opacity: .55; transform: scale(.6); } 70%, 100% { opacity: 0; transform: scale(1.5); } }
+
+html #studio-app .toolbar-actions { display: flex; align-items: center; gap: 4px; }
+html #studio-app .theme-switch { display: flex; gap: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+html #studio-app .theme-switch button {
+  display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--quiet); cursor: pointer; transition: color var(--t-fast) ease, background-color var(--t-fast) ease;
+}
+html #studio-app .theme-switch button:hover { color: var(--ink); }
+html #studio-app .theme-switch button.selected { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / .06); }
+html #studio-app .theme-switch svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+html #studio-app :is(.self-tools-link, .notification-menu > summary, .live-button) {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; min-height: 30px; width: auto; padding: 0 9px;
+  border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none;
+  color: var(--ink-secondary); font: 500 12.5px/1 var(--font-ui); text-decoration: none; white-space: nowrap; cursor: pointer; list-style: none;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-fast) var(--ease-out);
+}
+html #studio-app :is(.self-tools-link, .notification-menu > summary, .live-button):hover,
+html #studio-app .notification-menu[open] > summary { background: var(--hover); color: var(--ink); }
+html #studio-app :is(.self-tools-link, .notification-menu > summary, .live-button):active { transform: scale(.97); }
+html #studio-app .notification-menu > summary::-webkit-details-marker { display: none; }
+html #studio-app .self-tools-link > span:first-child, html #studio-app .self-tools-link > span:last-child { color: var(--quiet); font-size: 12px; }
+html #studio-app :is(.alert-symbol, .refresh-symbol) { display: inline-grid; place-items: center; width: 14px; height: 14px; flex: none; border-radius: 0; background: none; color: var(--quiet); font-size: 12px; line-height: 1; }
+html #studio-app .live-button.unavailable .refresh-symbol { background: none; color: var(--orange); }
+html #studio-app .alert-summary-copy, html #studio-app .refresh-copy { display: flex; flex-direction: column; }
+html #studio-app .alert-summary-copy strong, html #studio-app .refresh-copy strong { font-weight: 500; font-size: 12.5px; }
+html #studio-app .alert-summary-copy small, html #studio-app .refresh-copy small { display: none; }
+html #studio-app .live-button.loading .refresh-symbol { animation: at-spin .9s linear infinite; }
+html #studio-app .live-button.unavailable { color: var(--orange); }
+@keyframes at-spin { to { transform: rotate(360deg); } }
+html #studio-app .notification-menu { position: relative; }
+html #studio-app .notification-menu-panel {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; width: 300px; padding: 12px;
+  border: 0; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-pop);
+  display: grid; gap: 10px; transform-origin: top right; animation: at-pop var(--t-base) var(--ease-out);
+}
+html #studio-app .notification-menu-panel > div:first-child { display: grid; gap: 2px; }
+html #studio-app .notification-menu-panel > div:first-child strong { font-size: 13px; font-weight: 600; }
+html #studio-app .notification-menu-panel > div:first-child span { font-size: 12px; color: var(--muted); }
+html #studio-app .notification-mode-options { display: grid; gap: 2px; }
+html #studio-app .notification-mode-options button {
+  display: grid; gap: 1px; text-align: left; padding: 8px 10px; border: 0; border-radius: 8px;
+  background: transparent; cursor: pointer; transition: background-color var(--t-fast) ease;
+}
+html #studio-app .notification-mode-options button:hover { background: var(--hover); }
+html #studio-app .notification-mode-options button.active { background: var(--blue-soft); }
+html #studio-app .notification-mode-options button strong { font-size: 12.5px; font-weight: 550; color: var(--ink); }
+html #studio-app .notification-mode-options button.active strong { color: var(--blue-strong); }
+html #studio-app .notification-mode-options button span { font-size: 11.5px; color: var(--muted); }
+html #studio-app :is(.test-alert-button, .enable-alerts-button) { height: 30px; border: 0; border-radius: 7px; background: var(--hover); color: var(--ink); font: 500 12px var(--font-ui); cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
+html #studio-app .alert-permission { margin: 0; font-size: 11.5px; color: var(--muted); }
+html #studio-app .alert-permission.granted { color: var(--green); }
+html #studio-app .alert-permission.denied { color: var(--orange); }
+
+/* ---------- Workspace layout -------------------------------------------- */
+html #studio-app .control-center-page { position: fixed; inset: var(--topbar-h) 0 0; z-index: 9; overflow: hidden; background: var(--canvas); }
+html #studio-app .control-center-inner { width: 100%; height: 100%; margin: 0; padding: 0; display: flex; flex-direction: column; }
+html #studio-app .overview-workspace {
+  flex: 1 1 auto; min-height: 0; display: grid; gap: 0; overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) var(--rail-w);
+  transition: grid-template-columns var(--t-slow) var(--ease-drawer);
+}
+html #studio-app .overview-workspace.session-rail-hidden { grid-template-columns: minmax(0, 1fr) 44px; }
+@media (min-width: 1181px) { html #studio-app .overview-workspace.search-results-open { grid-template-columns: minmax(0, 1fr) 400px; } }
+html #studio-app .overview-board {
+  position: relative; min-width: 0; min-height: 0; height: 100%; overflow-y: auto; overflow-anchor: none;
+  overscroll-behavior: contain; padding: 18px 22px 48px; border: 0; border-radius: 0; background: transparent;
+}
+html #studio-app .project-cluster-grid { display: block; position: static; }
+html #studio-app .overview-zone { min-width: 0; }
+
+/* Board grid. Masonry (see use-board-masonry.ts) turns on via data-masonry. */
+html #studio-app .overview-zone-grid {
+  --masonry-unit: 4px; --masonry-gap: 14px;
+  position: relative; display: grid; margin: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  grid-auto-flow: row; grid-auto-rows: auto; align-items: start; justify-content: stretch;
+  column-gap: var(--masonry-gap); row-gap: var(--masonry-gap);
+}
+html #studio-app .overview-zone-grid[data-masonry="on"] { grid-auto-rows: var(--masonry-unit); row-gap: 0; }
+html #studio-app .studio-project-slot { position: relative; min-width: 0; height: auto; align-self: start; }
+
+/* ---------- Project card ------------------------------------------------- */
+html #studio-app .overview-zone-grid .project-cluster,
+html #studio-app .studio-sheet.project-cluster {
+  --project-color: var(--muted);
+}
+html #studio-app .overview-zone-grid .project-cluster {
+  position: relative; display: flex; flex-direction: column; min-width: 0; height: auto; top: 0;
+  margin: 0; padding: 0; border: 0; border-radius: var(--radius-card);
+  background: var(--surface); box-shadow: var(--shadow-card); filter: none; transform: none; opacity: 1;
+  transition: box-shadow var(--t-base) ease, opacity var(--t-base) ease;
+}
+html #studio-app .overview-zone-grid .project-cluster:hover { box-shadow: var(--shadow-card-hover); }
+@starting-style { html #studio-app .overview-zone-grid .project-cluster { opacity: 0; } }
+
+html #studio-app .project-cluster > header {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px;
+  min-height: 0; margin: 0; padding: 10px 8px 4px 14px; border: 0; background: transparent;
+}
+html #studio-app .overview-project-drag-zone {
+  display: block !important; min-width: 0; padding: 2px 0; border-radius: 6px; background: transparent;
+  cursor: grab; user-select: none; touch-action: none;
+}
+html #studio-app .overview-project-drag-zone:hover { background: transparent; }
+html #studio-app .overview-project-drag-zone:active { cursor: grabbing; }
+html #studio-app .studio-project-grip {
+  position: absolute; left: 1px; top: 12px; width: 12px; height: 20px; padding: 0; margin: 0;
+  border: 0; background: transparent; color: var(--quiet); font-size: 12px; line-height: 20px; cursor: grab;
+  opacity: 0; transition: opacity var(--t-fast) ease;
+}
+html #studio-app .project-cluster:hover .studio-project-grip,
+html #studio-app .studio-project-grip:focus-visible { opacity: 1; }
+html #studio-app .overview-project-drag-copy { display: flex; flex-direction: column; min-width: 0; }
+html #studio-app .project-cluster > header h3 {
+  display: flex; align-items: center; gap: 7px; min-width: 0; margin: 0;
+  font-size: 13.5px; line-height: 20px; font-weight: 600; letter-spacing: -.012em; color: var(--ink);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+html #studio-app .project-cluster > header small {
+  display: block; margin-top: 1px; font-size: 11.5px; line-height: 16px; color: var(--muted);
+  font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+html #studio-app .studio-project-state { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
+html #studio-app .studio-project-state[data-state="neutral"],
+html #studio-app .studio-project-state[data-state="ready"] { display: none; }
+html #studio-app .studio-project-state[data-state="attention"] { background: var(--orange); box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange) 18%, transparent); }
+html #studio-app .studio-project-state[data-state="running"] { background: var(--blue); }
+html #studio-app .studio-project-state[data-state="running"]::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid var(--blue);
+  opacity: 0; animation: at-breathe 2.2s var(--ease-out) infinite;
+}
+html #studio-app .overview-project-actions {
+  display: flex !important; flex-direction: row !important; align-items: center; gap: 0; width: auto; min-width: 0 !important;
+  opacity: 0; transform: translateX(3px);
+  transition: opacity var(--t-fast) ease, transform var(--t-base) var(--ease-out);
+}
+html #studio-app .project-cluster:is(:hover, :focus-within) .overview-project-actions { opacity: 1; transform: none; }
+html #studio-app .overview-project-actions .task-action-svg { width: 15px; height: 15px; }
+html #studio-app .overview-project-actions > .overview-project-icon-action[aria-busy="true"] { animation: at-spin 1s linear infinite; }
+
+html #studio-app .studio-inline-body { min-height: 0; }
+html #studio-app .project-cluster .studio-card-preview {
+  display: flex; flex-direction: column; gap: 1px; height: auto; max-height: none; min-height: 0;
+  padding: 4px 6px 6px; margin: 0; overflow: visible;
+}
+html #studio-app .studio-empty-project { padding: 6px 8px 10px; color: var(--quiet); font-size: 12px; line-height: 1.5; }
+
+
+/* Board drag & drop states */
+/* The carried project leaves a hatched slot of its own size behind. */
+html #studio-app .overview-zone-grid .project-cluster[data-pointer-dragging="true"],
+html #studio-app .studio-folder[data-pointer-dragging="true"] {
+  box-shadow: none; background: var(--drop-hatch); outline: 1.5px dashed var(--drop-edge); outline-offset: -1.5px;
+}
+html #studio-app .overview-zone-grid .project-cluster[data-pointer-dragging="true"] > * { visibility: hidden; }
+html #studio-app .studio-folder[data-pointer-dragging="true"] > * { opacity: 0; }
+html #studio-app .project-cluster.session-drop-active { box-shadow: 0 0 0 1.5px var(--blue), 0 8px 24px -10px color-mix(in srgb, var(--blue) 40%, transparent); }
+html #studio-app .studio-link-target {
+  position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; pointer-events: none;
+  border-radius: var(--radius-card); background: color-mix(in srgb, var(--blue-soft) 88%, transparent);
+  color: var(--blue-strong); font-size: 12.5px; font-weight: 550;
+  animation: at-fade var(--t-fast) var(--ease-out);
+}
+html #studio-app .project-cluster[data-drop-edge]::before {
+  content: ""; position: absolute; top: 6px; bottom: 6px; width: 3px; border-radius: 3px; z-index: 5;
+  background: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); pointer-events: none;
+}
+html #studio-app .project-cluster[data-drop-edge="before"]::before { left: -9px; }
+html #studio-app .project-cluster[data-drop-edge="after"]::before { right: -9px; }
+html #studio-app .project-cluster[data-drop-edge]::after {
+  content: attr(data-drop-label); position: absolute; top: -11px; left: 12px; z-index: 6; max-width: calc(100% - 24px);
+  padding: 3px 8px; border-radius: 6px; background: var(--blue); color: #fff;
+  font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+html #studio-app .project-cluster[data-arriving="true"] { animation: at-arrive 700ms var(--ease-out); }
+@keyframes at-arrive { 0% { box-shadow: 0 0 0 2px var(--blue), var(--shadow-card); } 100% { box-shadow: var(--shadow-card); } }
+html #studio-app .studio-project-located { outline: 2px solid var(--blue); outline-offset: 3px; }
+html #studio-app .studio-empty-lane {
+  grid-column: 1 / -1; display: grid; place-items: center; min-height: 140px;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); font-size: 12.5px;
+}
+html #studio-app .overview-board[data-folder-over="true"] .focus-zone-grid { outline: none; }
+html #studio-app .overview-board[data-folder-over="true"] .focus-zone-grid::after {
+  content: "Release to put it back on the board"; grid-column: 1 / -1; grid-row-end: span 30; align-self: start;
+  display: grid; place-items: center; min-height: 96px; border: 1.5px dashed color-mix(in srgb, var(--blue) 45%, var(--line));
+  border-radius: var(--radius-card); background: color-mix(in srgb, var(--blue-soft) 60%, transparent); color: var(--blue-strong); font-size: 12.5px;
+}
+
+/* ---------- Session rows (card, sheet) --------------------------------- */
+html #studio-app [data-session-signal] { --signal: var(--quiet); }
+html #studio-app [data-session-signal="needs-you"] { --signal: var(--orange); }
+html #studio-app [data-session-signal="running"] { --signal: var(--blue); }
+html #studio-app [data-session-signal="unread"] { --signal: var(--green); }
+html #studio-app [data-session-signal="ready"] { --signal: var(--quiet); }
+
+html #studio-app .overview-session-card {
+  --row-bg: var(--surface);
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start;
+  column-gap: 10px; min-width: 0; min-height: 0; height: auto; margin: 0; padding: 7px 8px;
+  border: 0; border-radius: var(--radius-row); background: var(--row-bg); box-shadow: none; transform: none;
+  flex: none; cursor: default; outline-offset: -2px;
+  transition: background-color var(--t-fast) ease, opacity var(--t-base) ease;
+}
+html #studio-app .overview-session-card::before { content: none; }
+html #studio-app .overview-session-card:hover { --row-bg: var(--hover); box-shadow: none; transform: none; }
+html #studio-app .overview-session-card[data-session-signal="needs-you"] { --row-bg: color-mix(in srgb, var(--orange) 7%, var(--surface)); }
+html #studio-app .overview-session-card[data-session-signal="needs-you"]:hover { --row-bg: color-mix(in srgb, var(--orange) 11%, var(--surface)); }
+html #studio-app .overview-session-card:focus-visible { outline: 2px solid color-mix(in srgb, var(--blue) 70%, transparent); outline-offset: -2px; }
+@starting-style { html #studio-app .overview-session-card { opacity: 0; } }
+
+html #studio-app .overview-session-card > .session-status-mark { grid-column: 1; grid-row: 1 / span 2; margin-top: 1px; }
+html #studio-app .session-status-mark {
+  display: inline-flex; width: 16px; height: 16px; flex: 0 0 16px; color: var(--signal, var(--quiet)); pointer-events: none;
+}
+html #studio-app .session-status-mark svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+html #studio-app .session-status-mark .signal-soft-fill { fill: currentColor; stroke: none; opacity: .14; }
+html #studio-app .session-status-mark .signal-solid-fill { fill: currentColor; stroke: none; }
+html #studio-app .session-status-mark .signal-inverse { stroke: var(--surface); stroke-width: 2; }
+html #studio-app .session-status-mark .signal-track { opacity: .22; }
+html #studio-app .session-status-mark .signal-orbit { stroke-width: 2.2; transform-origin: 10px 10px; animation: at-spin 1s linear infinite; }
+
+html #studio-app .overview-session-copy { grid-column: 2; display: block; min-width: 0; padding: 0; }
+html #studio-app .overview-session-title {
+  display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0;
+}
+html #studio-app .overview-session-title > strong {
+  flex: 1 1 auto; min-width: 0; display: block; margin: 0;
+  font-size: 13px; line-height: 18px; font-weight: 500; letter-spacing: -.006em; color: var(--ink);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+html #studio-app .overview-session-card[data-session-signal="ready"] .overview-session-title > strong,
+html #studio-app .overview-session-card[data-session-signal="unknown"] .overview-session-title > strong { color: var(--ink-secondary); font-weight: 450; }
+html #studio-app .overview-session-card[data-session-unread] .overview-session-title > strong,
+html #studio-app .overview-session-card[data-session-signal="needs-you"] .overview-session-title > strong { font-weight: 600; }
+html #studio-app .studio-row-age {
+  flex: none; font-size: 11px; line-height: 18px; color: var(--quiet); font-variant-numeric: tabular-nums;
+  transition: opacity var(--t-fast) ease;
+}
+html #studio-app .studio-session-pin { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; color: var(--quiet); background: none; }
+html #studio-app .studio-session-pin svg { width: 12px; height: 12px; }
+html #studio-app .studio-session-grip { display: none; flex: none; color: var(--quiet); font-size: 12px; touch-action: none; }
+
+html #studio-app .studio-row-detail { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 1px; }
+html #studio-app .studio-row-detail > small {
+  flex: 1 1 auto; min-width: 0; margin: 0; padding: 0; font-size: 12px; line-height: 17px; color: var(--muted);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+/* The status label stays a button (click toggles read state) but reads as text. */
+html #studio-app .overview-session-state-control {
+  position: static; flex: none; display: inline-flex; align-items: center; width: auto; min-width: 0; height: 17px; min-height: 0; margin: 0; padding: 0; overflow: visible;
+  border: 0; border-radius: 4px; background: transparent; box-shadow: none;
+  color: var(--signal); font: 550 11.5px/17px var(--font-ui); letter-spacing: 0; white-space: nowrap; cursor: pointer;
+}
+html #studio-app .overview-session-state-control:hover { box-shadow: none; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+html #studio-app .overview-session-state-control:active { transform: none; }
+html #studio-app .overview-session-card[data-session-signal="ready"] .overview-session-state-control { font-weight: 450; }
+html #studio-app .overview-state-label { display: inline; opacity: 1; }
+html #studio-app .overview-state-label::after { content: "·"; margin-left: 6px; color: var(--quiet); font-weight: 400; text-decoration: none; display: inline-block; }
+html #studio-app .overview-state-hover-label { display: none; }
+html #studio-app .current-task-label { display: none; }
+
+/* Row actions: revealed on hover / focus, overlaying the age stamp. */
+html #studio-app .studio-row-actions {
+  position: absolute; top: 4px; right: 4px; z-index: 2; display: flex; align-items: center; gap: 1px;
+  padding-left: 18px; background: linear-gradient(to right, transparent, var(--row-bg) 16px);
+  opacity: 0; transform: translateX(4px); pointer-events: none;
+  transition: opacity var(--t-fast) ease, transform var(--t-base) var(--ease-out);
+}
+html #studio-app .overview-session-card:is(:hover, :focus-within) .studio-row-actions,
+html #studio-app .studio-row-actions:has(:popover-open) { opacity: 1; transform: none; pointer-events: auto; }
+html #studio-app .overview-session-card[data-row="card"]:is(:hover, :focus-within) .studio-row-age { opacity: 0; }
+html #studio-app .studio-row-actions .task-action-svg { width: 15px; height: 15px; }
+html #studio-app .studio-row-hide:hover { color: var(--ink); }
+
+/* Reorder */
+html #studio-app .overview-session-card[data-can-drag="true"] { cursor: default; }
+html #studio-app.studio-session-pointer-drag, html #studio-app.studio-session-pointer-drag * { cursor: grabbing !important; user-select: none; }
+html #studio-app .overview-session-card.is-reordering { opacity: .35; }
+html #studio-app .overview-session-card[data-reorder-edge]::after {
+  content: ""; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; z-index: 3;
+  background: var(--blue); pointer-events: none; top: -1.5px;
+}
+html #studio-app .overview-session-card[data-reorder-edge="after"]::after { top: auto; bottom: -1.5px; }
+
+
+/* Membership & "also in" lines (sheet rows) */
+html #studio-app .studio-card-membership { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 11.5px; color: var(--quiet); }
+html #studio-app .studio-card-membership > span { display: inline-flex; align-items: center; gap: 5px; }
+html #studio-app .studio-card-membership button,
+html #studio-app .overview-project-links button {
+  height: 20px; padding: 0 7px; border: 0; border-radius: 5px; background: var(--hover);
+  color: var(--ink-secondary); font: 500 11.5px/20px var(--font-ui); cursor: pointer;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+html #studio-app .studio-card-membership button:hover,
+html #studio-app .overview-project-links button:hover { background: var(--blue-soft); color: var(--blue-strong); }
+html #studio-app .overview-project-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+html #studio-app .overview-project-links > span { font-size: 11.5px; color: var(--quiet); }
+
+/* Sheet / list rows keep their actions visible. */
+html #studio-app .overview-session-actions {
+  grid-column: 3; grid-row: 1 / span 2; position: static; align-self: center;
+  display: flex; align-items: center; gap: 1px; margin: 0;
+}
+html #studio-app .overview-session-overflow-actions { display: flex; align-items: center; margin: 0; }
+html #studio-app .overview-session-more { position: relative; z-index: 4; }
+html #studio-app .overview-session-card:has(.overview-session-more[open]) { z-index: 40; }
+
+/* ---------- Picking up a session --------------------------------------- */
+html #studio-app :is(.studio-card-preview, .studio-sheet-list, .studio-shelf-sessions) { position: relative; }
+html #studio-app [data-drag-source="true"] { display: none !important; }
+html #studio-app [data-drag-copy-source="true"] { opacity: .4; }
+html #studio-app .studio-drop-slot {
+  flex: none; box-sizing: border-box; margin: 0; border-radius: var(--radius-row);
+  background: var(--drop-hatch); box-shadow: inset 0 0 0 1.5px var(--drop-edge);
+  overflow: hidden;
+}
+html #studio-app .studio-drop-gap { flex: none; overflow: hidden; }
+html #studio-app .studio-card-preview:has(> .studio-drop-slot) > .studio-empty-project { display: none; }
+html #studio-app .studio-drag-ghost {
+  position: fixed; left: 0; top: 0; z-index: 10000; pointer-events: none;
+  transform-origin: var(--grab-x, 50%) var(--grab-y, 50%); will-change: transform;
+}
+html #studio-app .studio-drag-ghost .studio-drag-copy {
+  --row-bg: var(--surface);
+  width: 100% !important; height: 100% !important; margin: 0 !important; box-sizing: border-box;
+  border-radius: 10px !important; background: var(--row-bg) !important; box-shadow: var(--shadow-lift) !important;
+  opacity: 1 !important; transform-origin: center; overflow: hidden; cursor: grabbing;
+  transition: box-shadow var(--t-base) var(--ease-out);
+}
+html #studio-app .studio-drag-ghost .studio-drag-copy[data-session-signal="needs-you"] { --row-bg: color-mix(in srgb, var(--orange) 7%, var(--surface)); }
+html #studio-app .studio-drag-copy :is(.studio-row-actions, .studio-rail-open, .overview-session-actions) { display: none !important; }
+html #studio-app .studio-drag-copy .studio-row-age { opacity: 1 !important; }
+html #studio-app .studio-drag-copy.studio-search-result { max-height: 140px; }
+html #studio-app .studio-drag-ghost.is-landing .studio-drag-copy { box-shadow: var(--shadow-card) !important; }
+html #studio-app.studio-session-pointer-drag :is(.overview-session-card, .overview-session-rail-item):hover { --row-bg: transparent; }
+html #studio-app.studio-session-pointer-drag .overview-session-card[data-session-signal="needs-you"]:hover { --row-bg: color-mix(in srgb, var(--orange) 7%, var(--surface)); }
+html #studio-app.studio-session-pointer-drag :is(.studio-row-actions, .overview-project-actions) { opacity: 0 !important; }
+html #studio-app.studio-session-pointer-drag .overview-zone-grid .project-cluster:hover { box-shadow: var(--shadow-card); }
+
+/* ---------- Menus -------------------------------------------------------- */
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) {
+  min-width: 196px; padding: 4px; margin: 0; border: 0; border-radius: 10px;
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop);
+  display: grid; gap: 1px;
+}
+html #studio-app .studio-row-menu[popover] { position: fixed; inset: auto; width: max-content; display: none; transform-origin: right top; }
+html #studio-app .studio-row-menu[popover]:popover-open { display: grid; animation: at-pop 150ms var(--ease-out); }
+html #studio-app .overview-session-more-menu { position: fixed; z-index: 50; }
+html #studio-app .overview-session-more:not([open]) > .overview-session-more-menu { display: none; }
+html #studio-app .overview-session-more[open] > .overview-session-more-menu { animation: at-pop 150ms var(--ease-out); transform-origin: right top; }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) > button {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 9px;
+  width: 100%; min-height: 30px; padding: 0 8px; border: 0; border-radius: 6px; margin: 0;
+  background: transparent; color: var(--ink); font: 450 12.5px/1.2 var(--font-ui); text-align: left; cursor: pointer;
+}
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) > button:hover { background: var(--hover); }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) > button:disabled { opacity: .4; cursor: default; }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) > button > svg { width: 15px; height: 15px; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) > button > span[aria-hidden] { color: var(--muted); text-align: center; }
+html #studio-app .studio-row-menu-hide { margin-top: 3px !important; position: relative; }
+html #studio-app .studio-row-menu-hide::before { content: ""; position: absolute; left: 6px; right: 6px; top: -2px; height: 1px; background: var(--line); }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) .menu-danger { color: var(--red); }
+html #studio-app :is(.studio-row-menu, .overview-session-more-menu) .menu-danger svg { color: var(--red); }
+html #studio-app .overview-remove-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+html #studio-app .overview-locate-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+@keyframes at-pop { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes at-fade { from { opacity: 0; } }
+
+/* ---------- Sessions rail ----------------------------------------------- */
+html #studio-app .overview-session-rail {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  margin: 0; padding: 14px 10px 0 12px; border: 0; border-left: 1px solid var(--line); border-radius: 0;
+  background: var(--sidebar); box-shadow: none;
+}
+html #studio-app .overview-rail-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 10px 2px; }
+html #studio-app .overview-rail-heading h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+html #studio-app .overview-rail-heading-actions { display: flex; align-items: center; gap: 4px; }
+html #studio-app .overview-rail-heading-actions > span {
+  min-width: 22px; height: 18px; padding: 0 6px; display: grid; place-items: center;
+  border-radius: 9px; background: var(--selected); color: var(--muted); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+html #studio-app :is(.overview-rail-heading-actions, .overview-collapsed-rail) > button {
+  display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: inherit;
+}
+html #studio-app :is(.overview-rail-heading-actions, .overview-collapsed-rail) > button:hover { background: var(--selected); color: var(--ink); }
+html #studio-app .overview-sidebar-toggle-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+html #studio-app .overview-collapsed-rail {
+  display: flex; flex-direction: column; align-items: center; padding-top: 12px; margin: 0;
+  border: 0; border-left: 1px solid var(--line); border-radius: 0; background: var(--sidebar);
+}
+
+html #studio-app .overview-content-search { display: grid; gap: 8px; margin: 0 0 8px; padding: 0; border: 0; background: none; }
+html #studio-app .overview-content-search > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+html #studio-app .overview-content-search > div:first-of-type { position: relative; }
+html #studio-app .overview-content-search > div:first-of-type::before {
+  content: ""; position: absolute; left: 10px; top: 50%; width: 14px; height: 14px; translate: 0 -50%; pointer-events: none;
+  background: var(--quiet);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m16 16 4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m16 16 4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+html #studio-app .overview-content-search input {
+  width: 100%; height: 32px; padding: 0 10px 0 31px; border: 0; border-radius: 8px;
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink);
+  font: 400 12.5px var(--font-ui); outline: none; transition: box-shadow var(--t-fast) ease;
+}
+html #studio-app .overview-content-search input::placeholder { color: var(--quiet); }
+html #studio-app .overview-content-search input:focus { box-shadow: inset 0 0 0 1px var(--blue), 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent); }
+html #studio-app .overview-search-actions {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; margin: 0;
+  border-radius: 8px; background: var(--selected); border: 0;
+}
+html #studio-app .overview-search-actions button {
+  position: relative; display: grid; place-items: center; height: 24px; min-height: 24px; padding: 0 4px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  font: 500 11.5px/1 var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+html #studio-app .overview-search-actions button:hover:not(:disabled) { color: var(--ink); }
+html #studio-app .overview-search-actions button.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+html #studio-app .overview-search-actions button:disabled { opacity: .55; cursor: default; }
+html #studio-app .overview-search-actions button small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+html #studio-app .studio-search-privacy { font-size: 11px; color: var(--quiet); }
+html #studio-app .studio-search-privacy summary { cursor: pointer; width: max-content; list-style: none; }
+html #studio-app .studio-search-privacy summary::-webkit-details-marker { display: none; }
+html #studio-app .studio-search-privacy summary::before { content: "ⓘ "; }
+html #studio-app .studio-search-privacy p { margin: 6px 0 0; line-height: 1.5; color: var(--muted); }
+html #studio-app .overview-search-status { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--muted); }
+html #studio-app .overview-search-status small { display: block; color: var(--quiet); font-size: 11px; }
+html #studio-app .overview-search-spinner { width: 14px; height: 14px; flex: none; margin-top: 1px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--blue); animation: at-spin .8s linear infinite; }
+html #studio-app .overview-search-results-bar { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+html #studio-app .overview-content-search-clear { border: 0; background: none; color: var(--blue-strong); font: 500 11.5px var(--font-ui); cursor: pointer; padding: 2px 4px; border-radius: 5px; }
+html #studio-app .overview-content-search-clear:hover { background: var(--blue-soft); }
+html #studio-app .overview-content-search [role="alert"] { color: var(--red); font-size: 11.5px; }
+
+html #studio-app .overview-session-rail-list {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 1px; margin: 0 -6px 0 -4px; padding: 2px 4px 16px;
+}
+html #studio-app .overview-session-rail-item {
+  --row-bg: transparent;
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start; column-gap: 10px;
+  min-height: 0; margin: 0; padding: 8px 6px 8px 8px; border: 0; border-radius: var(--radius-row);
+  flex: none; background: var(--row-bg); box-shadow: none; cursor: grab;
+  transition: background-color var(--t-fast) ease, opacity var(--t-base) ease;
+}
+html #studio-app .overview-session-rail-item::before { content: none; }
+html #studio-app .overview-session-rail-item:hover { --row-bg: var(--hover); }
+html #studio-app .overview-session-rail-item[data-session-signal="needs-you"] { --row-bg: color-mix(in srgb, var(--orange) 7%, transparent); }
+html #studio-app .overview-session-rail-item.is-dragging { opacity: .4; }
+html #studio-app .overview-session-rail-item > .session-status-mark { margin-top: 1px; }
+html #studio-app .overview-session-rail-item > span { display: block; min-width: 0; }
+html #studio-app .studio-rail-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+html #studio-app .studio-rail-title strong {
+  flex: 1; min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 500; color: var(--ink);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+html #studio-app .studio-rail-title time { flex: none; font-size: 11px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+html #studio-app .overview-session-rail-item small {
+  display: block; margin-top: 1px; font-size: 12px; line-height: 17px; color: var(--muted);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+html #studio-app .overview-session-rail-item .studio-session-meta {
+  display: flex; align-items: center; gap: 6px; margin-top: 2px; font-style: normal; font-size: 11px; line-height: 15px; color: var(--quiet);
+}
+html #studio-app .studio-session-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html #studio-app .studio-session-status { flex: none; color: var(--signal); font-weight: 500; }
+html #studio-app .studio-session-status::before { content: "·"; margin-right: 6px; color: var(--quiet); font-weight: 400; }
+html #studio-app .studio-rail-open { align-self: center; opacity: 0; transition: opacity var(--t-fast) ease, background-color var(--t-fast) ease; }
+html #studio-app .overview-session-rail-item:is(:hover, :focus-within) .studio-rail-open { opacity: 1; }
+html #studio-app .overview-rail-empty { padding: 18px 8px; text-align: center; font-size: 12px; color: var(--quiet); }
+
+/* Search results (message / AI search) */
+html #studio-app .studio-search-results { display: flex; flex-direction: column; gap: 4px; }
+html #studio-app .studio-search-result {
+  padding: 10px; border: 0; border-radius: 10px; background: var(--surface); box-shadow: 0 0 0 1px var(--line);
+  transition: box-shadow var(--t-fast) ease;
+}
+html #studio-app .studio-search-result:hover { box-shadow: 0 0 0 1px var(--line-strong); }
+html #studio-app .studio-search-result.is-dragging { opacity: .4; }
+html #studio-app .studio-search-result-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--quiet); }
+html #studio-app .studio-search-result-meta > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html #studio-app .studio-search-result-title {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; margin: 3px 0 0; padding: 0;
+  border: 0; background: none; color: var(--ink); text-align: left; font: 550 12.5px/1.4 var(--font-ui); cursor: pointer;
+}
+html #studio-app .studio-search-result-title > span:last-child { color: var(--quiet); }
+html #studio-app .studio-search-quote, html #studio-app .studio-search-context blockquote {
+  margin: 6px 0 0; padding: 0 0 0 9px; border-left: 2px solid var(--line-strong);
+  font-size: 12px; line-height: 1.5; color: var(--muted);
+}
+html #studio-app .studio-search-results mark { background: color-mix(in srgb, var(--orange) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+html #studio-app .studio-search-result-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+html #studio-app :is(.studio-search-preview, .studio-search-direct-open, .studio-search-open, .studio-search-add) {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 0; border-radius: 6px;
+  background: var(--hover); color: var(--ink-secondary); font: 500 11.5px var(--font-ui); text-decoration: none; cursor: pointer;
+}
+html #studio-app :is(.studio-search-preview, .studio-search-direct-open, .studio-search-open, .studio-search-add):hover { background: var(--selected); color: var(--ink); }
+html #studio-app .studio-search-context { display: grid; gap: 8px; margin-top: 8px; }
+html #studio-app .studio-search-context-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--quiet); }
+html #studio-app .studio-search-explanation { padding: 8px; border-radius: 8px; background: var(--purple-soft); }
+html #studio-app .studio-search-explanation span { font-size: 11px; color: var(--purple); font-weight: 550; }
+html #studio-app .studio-search-explanation p { margin: 2px 0 0; font-size: 12px; }
+html #studio-app .studio-search-messages { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
+html #studio-app .studio-search-message { padding: 7px 9px; border-radius: 8px; background: var(--hover); }
+html #studio-app .studio-search-message[data-role="user"] { background: var(--blue-soft); }
+html #studio-app .studio-search-message[data-match="true"] { box-shadow: inset 0 0 0 1px var(--orange); }
+html #studio-app .studio-search-message > span { font-size: 10.5px; color: var(--quiet); }
+html #studio-app .studio-search-message p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+html #studio-app .studio-search-provenance { font-size: 11px; color: var(--quiet); }
+html #studio-app .studio-search-provenance summary { cursor: pointer; }
+html #studio-app :is(.studio-search-loading, .studio-search-error) { margin: 0; font-size: 12px; color: var(--muted); }
+html #studio-app .studio-search-error { color: var(--red); }
+
+/* ---------- Projects tray & folder shelf ------------------------------- */
+html #studio-app .studio-project-tray[hidden] { display: none; }
+html #studio-app .studio-project-tray {
+  position: fixed; top: calc(var(--topbar-h) + 6px); left: 14px; z-index: 53;
+  width: min(760px, calc(100vw - 28px)); padding: 12px 14px 6px; border: 0; border-radius: 14px;
+  background: var(--surface); box-shadow: var(--shadow-pop);
+  transform-origin: 140px top; animation: at-pop var(--t-base) var(--ease-out);
+}
+html #studio-app .studio-project-tray > h2 { margin: 0; padding: 2px 2px 8px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
+html #studio-app .studio-project-scrim {
+  position: fixed; inset: var(--topbar-h) 0 0; z-index: 51; width: 100%; border: 0; padding: 0;
+  background: var(--scrim); backdrop-filter: none; cursor: default; animation: at-fade var(--t-base) ease;
+}
+html #studio-app.studio-project-pointer-active .studio-project-scrim { pointer-events: none; }
+html #studio-app .studio-project-shelf { --shelf-proximity: 0; position: relative; margin: 8px 0 0; background: transparent; border: 0; isolation: auto; }
+html #studio-app .studio-project-shelf::after {
+  content: ""; position: absolute; inset: 0 -6px 2px; z-index: -1; pointer-events: none; border-radius: 10px;
+  background: var(--blue-soft); opacity: var(--shelf-proximity);
+}
+html #studio-app .studio-folder-row { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 2px 10px; overflow-x: auto; overscroll-behavior-x: contain; }
+html #studio-app .studio-folder {
+  position: relative; display: flex; align-items: center; flex: 0 0 auto; height: 34px; max-width: 240px;
+  border: 0; border-radius: 4px 8px 8px 8px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
+}
+html #studio-app .studio-folder::before {
+  content: ""; position: absolute; left: 0; top: -4px; width: 26px; height: 5px; border-radius: 4px 5px 0 0;
+  background: inherit; box-shadow: inset 1px 1px 0 var(--line), inset -1px 0 0 var(--line);
+}
+html #studio-app .studio-folder:is(:hover, [data-open="true"]) { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
+html #studio-app .studio-folder[data-open="true"] { z-index: 1; border-radius: 4px 8px 0 0; }
+html #studio-app .studio-folder[data-pinned="true"] { background: var(--selected); }
+html #studio-app .studio-folder[data-divider="true"] { margin-left: 12px; }
+html #studio-app .studio-folder[data-divider="true"]::after { content: ""; position: absolute; left: -11px; width: 1px; height: 20px; background: var(--line-strong); }
+html #studio-app .studio-folder button { border: 0; background: transparent; color: inherit; cursor: pointer; }
+html #studio-app .studio-folder-priority { display: grid; place-items: center; flex: 0 0 26px; width: 26px; height: 26px; margin-left: 4px; padding: 4px; border-radius: 6px; color: var(--muted); }
+html #studio-app .studio-folder-priority:hover { background: var(--selected); color: var(--ink); }
+html #studio-app .studio-folder-priority svg { width: 16px; height: 15px; stroke: currentColor; stroke-width: 1.4; transition: transform var(--t-fast) var(--ease-out); }
+html #studio-app .studio-folder-priority:active svg { transform: scale(.9); }
+html #studio-app .studio-folder-priority[aria-pressed="true"] { color: var(--ink); }
+html #studio-app .studio-folder-priority[aria-pressed="true"] svg { fill: color-mix(in srgb, var(--ink) 14%, transparent); }
+html #studio-app .studio-folder-title { display: flex; align-items: center; height: 100%; min-width: 0; padding: 0 11px 0 3px; font: 500 12.5px var(--font-ui); color: var(--ink-secondary); user-select: none; touch-action: none; cursor: grab; }
+html #studio-app .studio-folder-title > span { max-width: 176px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html #studio-app .studio-folder-empty { padding: 6px; font-size: 12px; color: var(--quiet); }
+html #studio-app .studio-folder[data-arriving="true"] { animation: at-arrive 700ms var(--ease-out); }
+html #studio-app .studio-shelf-drop-hint {
+  position: absolute; inset: auto 6px 10px auto; z-index: 5; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px;
+  border-radius: 8px; background: var(--blue); color: #fff; font-size: 12px; font-weight: 500;
+  opacity: 0; transform: translateY(4px); pointer-events: none; transition: opacity var(--t-fast) ease, transform var(--t-base) var(--ease-out);
+}
+html #studio-app .studio-shelf-drop-hint svg { width: 16px; height: 15px; stroke: currentColor; stroke-width: 1.5; }
+html #studio-app .studio-project-shelf[data-project-over="true"] .studio-shelf-drop-hint { opacity: 1; transform: none; }
+html #studio-app .studio-shelf-expanded {
+  position: absolute; top: var(--folder-panel-top, 100%); left: var(--folder-panel-left, 0px);
+  width: max(var(--folder-panel-width, 160px), 260px); z-index: 4; overflow: hidden;
+  border-radius: 0 10px 10px 10px; background: var(--surface); box-shadow: var(--shadow-pop);
+  transform-origin: top left; animation: at-pop var(--t-base) var(--ease-out);
+}
+html #studio-app .studio-shelf-sessions { display: block; max-height: min(42dvh, 300px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+html #studio-app .studio-shelf-empty { margin: 0; padding: 10px 8px; color: var(--quiet); font-size: 12px; }
+html #studio-app .studio-shelf-session {
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; column-gap: 8px;
+  min-height: 30px; padding: 6px 8px; margin: 0; border: 0; border-radius: 6px; background: transparent;
+  transition: background-color var(--t-fast) ease;
+}
+html #studio-app .studio-shelf-session:hover { background: var(--hover); }
+html #studio-app .studio-shelf-session > a { min-width: 0; font-size: 12.5px; line-height: 17px; color: var(--ink-secondary); text-decoration: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; }
+html #studio-app .studio-shelf-session > a:hover { color: var(--ink); }
+html #studio-app .studio-shelf-session .shelf-session-mark { display: grid; place-items: center; width: 16px; height: 16px; color: var(--quiet); cursor: grab; }
+html #studio-app .studio-shelf-session .shelf-session-mark > svg { width: 12px; height: 14px; stroke: currentColor; stroke-width: 1.2; }
+html #studio-app .studio-shelf-session.is-reordering { opacity: .35; }
+html #studio-app .studio-shelf-session[data-reorder-edge]::after { content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 2px; background: var(--blue); pointer-events: none; }
+html #studio-app .studio-shelf-session[data-reorder-edge="before"]::after { top: -1px; }
+html #studio-app .studio-shelf-session[data-reorder-edge="after"]::after { bottom: -1px; }
+
+/* Carried project (pointer drag) */
+html body.studio-project-pointer-active { cursor: grabbing; user-select: none; }
+html #studio-app .studio-project-carry {
+  position: fixed; left: 0; top: 0; z-index: 10000; pointer-events: none; overflow: visible;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none; transform-origin: 0 0; will-change: transform;
+}
+html #studio-app .studio-carry-skin {
+  position: absolute; inset: 0; border-radius: calc(12px / var(--carry-scale-x, 1)) / calc(12px / var(--carry-scale-y, 1));
+  background: var(--surface); box-shadow: var(--shadow-pop);
+  transform: scale(var(--carry-scale-x, 1), var(--carry-scale-y, 1)); transform-origin: 0 0; will-change: transform;
+}
+html #studio-app .studio-project-carry[data-destination="shelf"] .studio-carry-skin { box-shadow: 0 0 0 1.5px var(--blue), var(--shadow-pop); }
+html #studio-app .studio-carry-card {
+  position: absolute; inset: 0; overflow: hidden; border-radius: 12px;
+  opacity: calc(1 - var(--folder-progress, 0)); transform: scale(calc(1 - var(--folder-progress, 0) * .04)); transform-origin: 0 0;
+  mask-image: linear-gradient(to bottom, #000 75%, transparent);
+}
+html #studio-app .studio-carry-card > .project-cluster { position: relative; margin: 0; box-shadow: none; transform: none; animation: none; opacity: 1; }
+html #studio-app .studio-carry-card > span { display: block; padding: 16px; font-size: 13px; font-weight: 600; }
+html #studio-app .studio-carry-folder {
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; width: var(--carry-folder-width); height: 34px; padding: 0 12px;
+  opacity: var(--folder-progress, 0); font-size: 12.5px; font-weight: 500; transform: translateY(calc((1 - var(--folder-progress, 0)) * 8px));
+}
+html #studio-app .studio-carry-folder svg { flex: 0 0 16px; width: 16px; height: 15px; stroke: var(--muted); stroke-width: 1.4; }
+html #studio-app .studio-carry-folder span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Sheet (project sessions) ----------------------------------- */
+html #studio-app dialog.studio-sheet {
+  position: fixed; margin: 0; padding: 0; display: none;
+  width: min(520px, calc(100vw - 24px)); max-width: none; height: min(640px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px);
+  border: 0; border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden;
+}
+html #studio-app dialog.studio-sheet[open] { display: flex; flex-direction: column; animation: at-sheet var(--t-slow) var(--ease-out); }
+html #studio-app dialog.studio-sheet::backdrop { background: var(--scrim); animation: at-fade var(--t-base) ease; }
+@keyframes at-sheet { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+html #studio-app dialog.studio-sheet-compact { height: auto; max-height: calc(100dvh - 32px); overflow-y: auto; }
+html #studio-app .studio-sheet-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 14px 10px 18px; border: 0; }
+html #studio-app .studio-sheet-heading h2 { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 600; letter-spacing: -.015em; }
+html #studio-app .studio-sheet-heading p { margin: 3px 0 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+html #studio-app .studio-sheet-close { font-size: 18px; line-height: 1; }
+html #studio-app .studio-sheet-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px 10px 18px; border-bottom: 1px solid var(--line); }
+html #studio-app .studio-session-filters { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--selected); }
+html #studio-app .studio-session-filters button {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  font: 500 12px var(--font-ui); cursor: pointer; transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+html #studio-app .studio-session-filters button:hover { color: var(--ink); }
+html #studio-app .studio-session-filters button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+html #studio-app .studio-session-sort { height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 500 12px var(--font-ui); cursor: pointer; }
+html #studio-app .studio-session-sort:hover { background: var(--hover); color: var(--ink); }
+html #studio-app .studio-sheet .studio-sheet-list { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 6px 8px 12px; }
+html #studio-app .studio-sheet .overview-session-card { padding: 9px 8px; }
+html #studio-app .studio-sheet .overview-session-card[data-can-drag="true"] .studio-session-grip { display: inline-block; opacity: 0; transition: opacity var(--t-fast) ease; }
+html #studio-app .studio-sheet .overview-session-card[data-can-drag="true"]:hover .studio-session-grip { opacity: 1; }
+html #studio-app .studio-sheet-empty { margin: 0; padding: 32px 16px; text-align: center; font-size: 12.5px; color: var(--quiet); }
+html #studio-app .studio-sheet-footnote { padding: 10px 18px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--quiet); }
+html #studio-app .studio-move-form { display: grid; gap: 12px; padding: 4px 18px 18px; }
+html #studio-app .studio-move-form label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+html #studio-app .studio-move-form select { height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 13px var(--font-ui); }
+html #studio-app .studio-move-footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+html #studio-app :is(.studio-remove-project, .studio-primary) { height: 32px; padding: 0 12px; border: 0; border-radius: 8px; font: 500 12.5px var(--font-ui); cursor: pointer; transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast) ease; }
+html #studio-app :is(.studio-remove-project, .studio-primary):active { transform: scale(.97); }
+html #studio-app .studio-remove-project { background: transparent; color: var(--red); }
+html #studio-app .studio-remove-project:hover { background: color-mix(in srgb, var(--red) 9%, transparent); }
+html #studio-app .studio-primary { background: var(--ink); color: var(--surface); }
+
+/* ---------- Find project (command palette) ----------------------------- */
+html #studio-app .studio-project-find {
+  position: fixed; top: clamp(64px, 14vh, 140px); left: 50%; translate: -50% 0; margin: 0;
+  width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); padding: 0; border: 0; border-radius: 14px;
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden;
+}
+html #studio-app .studio-project-find[open] { display: flex; flex-direction: column; animation: at-pop var(--t-base) var(--ease-out); transform-origin: top center; }
+html #studio-app .studio-project-find::backdrop { background: var(--scrim); animation: at-fade var(--t-base) ease; }
+html #studio-app .studio-project-find header { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 0 16px; }
+html #studio-app .studio-project-find h2 { margin: 0; font-size: 11.5px; font-weight: 500; color: var(--quiet); }
+html #studio-app .studio-project-find header button { height: 20px; padding: 0 6px; border: 0; border-radius: 5px; background: var(--selected); color: var(--muted); font: 500 10.5px var(--font-ui); cursor: pointer; }
+html #studio-app .studio-project-find input {
+  width: 100%; height: 44px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  background: transparent; color: var(--ink); font: 400 16px var(--font-ui); outline: none; box-shadow: none;
+}
+html #studio-app .studio-project-find input:focus { box-shadow: none; border-color: var(--line); }
+html #studio-app .studio-project-find-results { max-height: min(46dvh, 320px); overflow-y: auto; overscroll-behavior: contain; padding: 6px; margin: 0; }
+html #studio-app .studio-project-find-option { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+html #studio-app .studio-project-find-option[aria-selected="true"] { background: var(--hover); }
+html #studio-app .studio-project-find-option > span { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html #studio-app .studio-project-find-option small { flex: none; font-size: 11px; color: var(--quiet); }
+html #studio-app .studio-project-find-empty { margin: 0; padding: 14px 16px; font-size: 12.5px; color: var(--quiet); }
+html #studio-app .studio-project-find footer { display: flex; gap: 14px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 11px; color: var(--quiet); }
+
+/* ---------- Notices, hints, loading ------------------------------------ */
+html #studio-app :is(.studio-board-notice, .studio-drag-guidance, .session-link-notice) {
+  position: fixed; left: 50%; bottom: 20px; z-index: 130; translate: -50% 0; transform: none;
+  display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 32px); min-height: 38px; padding: 6px 6px 6px 14px;
+  border: 0; border-radius: 10px; background: var(--toast-bg); color: var(--toast-ink);
+  box-shadow: 0 12px 32px -8px rgb(0 0 0 / .35), 0 2px 6px rgb(0 0 0 / .15); font-size: 12.5px; font-weight: 450;
+}
+html #studio-app .studio-drag-guidance { pointer-events: none; padding-right: 14px; }
+html #studio-app .studio-board-notice > span { margin-right: 8px; }
+html #studio-app .studio-board-notice button {
+  height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--toast-accent); font: 550 12.5px var(--font-ui); cursor: pointer; transition: background-color var(--t-fast) ease;
+}
+html #studio-app .studio-board-notice button:hover { background: color-mix(in srgb, var(--toast-ink) 12%, transparent); }
+html #studio-app .studio-board-notice button[aria-label] { color: color-mix(in srgb, var(--toast-ink) 55%, transparent); font-size: 16px; font-weight: 400; padding: 0 7px; }
+html #studio-app .save-notice {
+  position: fixed; top: calc(var(--topbar-h) + 10px); left: 50%; translate: -50% 0; z-index: 120;
+  display: flex; align-items: center; gap: 14px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 10px 10px 14px;
+  border: 0; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-pop); font-size: 12.5px;
+}
+html #studio-app .save-notice > div { display: grid; gap: 2px; }
+html #studio-app .save-notice span { color: var(--muted); font-size: 12px; }
+html #studio-app .save-notice button { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--ink); color: var(--surface); font: 500 12px var(--font-ui); cursor: pointer; }
+html #studio-app .studio-interaction-hint {
+  position: fixed; z-index: 11000; translate: -50% 0; pointer-events: none; display: grid; gap: 2px;
+  width: max-content; max-width: 260px; padding: 6px 9px; border: 0; border-radius: 7px;
+  background: var(--toast-bg); color: color-mix(in srgb, var(--toast-ink) 75%, transparent); box-shadow: 0 6px 16px -4px rgb(0 0 0 / .3);
+  font-size: 11.5px; line-height: 16px;
+}
+html #studio-app .studio-interaction-hint strong { color: var(--toast-ink); font-size: 12px; font-weight: 550; }
+html #studio-app .studio-loading { padding: 4px 0; color: var(--muted); font-size: 12.5px; }
+html #studio-app .studio-loading[hidden] { display: none; }
+html #studio-app .studio-loading p { margin: 0 0 14px; }
+html #studio-app .studio-loading-bars { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+html #studio-app .studio-loading-bars span {
+  height: 168px; border-radius: var(--radius-card);
+  background: linear-gradient(90deg, var(--hover) 0%, var(--selected) 50%, var(--hover) 100%) 0 0 / 200% 100%;
+  animation: at-shimmer 1.4s linear infinite;
+}
+@keyframes at-shimmer { to { background-position: -200% 0; } }
+
+/* ---------- Responsive -------------------------------------------------- */
+@media (max-width: 1260px) {
+  html #studio-app .topbar .focus-summary > div { display: none; }
+  html #studio-app .studio-project-controls > button:first-child { min-width: 160px; }
+}
+@media (max-width: 1180px) {
+  html #studio-app :is(.refresh-copy, .alert-summary-copy, .self-tools-link > span:nth-child(2)) { display: none; }
+  html #studio-app :is(.self-tools-link, .notification-menu > summary, .live-button) { width: 30px; padding: 0; justify-content: center; }
+  html #studio-app .self-tools-link > span:last-child { display: none; }
+}
+@media (max-width: 1080px) { :root { --rail-w: 280px; } }
+@media (max-width: 860px) {
+  :root { --topbar-h: 96px; }
+  html #studio-app .topbar { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr 1fr; padding: 6px 12px; row-gap: 2px; }
+  html #studio-app .topbar > .toolbar-actions { grid-column: 1 / -1; grid-row: 2; justify-self: start; flex-wrap: wrap; }
+  html #studio-app .topbar .focus-summary { display: none; }
+  html #studio-app .studio-project-controls { grid-column: 2; grid-row: 1; margin: 0; }
+  html #studio-app .studio-project-controls kbd { display: none; }
+  html #studio-app .studio-project-controls > button:first-child { min-width: 0; }
+  html #studio-app .overview-workspace { grid-template-columns: minmax(0, 1fr) 44px; }
+  html #studio-app .overview-board { padding: 12px 12px 40px; }
+}
+/* Touch: no hover, so secondary controls stay visible and a drag handle appears. */
+@media (hover: none), (any-pointer: coarse) {
+  html #studio-app :is(.studio-row-actions, .overview-project-actions, .studio-rail-open, .studio-project-grip) { opacity: 1; transform: none; pointer-events: auto; }
+  html #studio-app .studio-row-actions { position: static; grid-column: 3; grid-row: 1 / span 2; align-self: center; background: none; padding: 0; }
+  html #studio-app .overview-session-card[data-row="card"] .studio-row-age { display: none; }
+  html #studio-app .overview-session-card[data-can-drag="true"] .studio-session-grip { display: inline-block; }
+}
+@media (prefers-contrast: more) {
+  :root, html[data-theme] { --line: #b9b9b3; --line-strong: #8e8e88; --muted: #4f4f4b; --quiet: #6a6a65; }
+  html[data-theme="dark"] { --line: #5a5a5e; --line-strong: #77777c; --muted: #c4c4c0; --quiet: #a3a39e; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html #studio-app *, html #studio-app *::before, html #studio-app *::after {
+    animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important;
+  }
+  html #studio-app .session-status-mark .signal-orbit { animation: none !important; }
+  html #studio-app :is(.pulse.active, .studio-project-state)::after { display: none; }
+}

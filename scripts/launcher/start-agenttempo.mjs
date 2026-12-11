@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,12 +11,17 @@ const stateDirectory = join(homedir(), "Library", "Application Support", "AgentT
 const pidFile = join(stateDirectory, "dev-live.pid");
 const logDirectory = join(homedir(), "Library", "Logs");
 const logFile = join(logDirectory, "AgentTempo.log");
-const webUrl = "http://localhost:3000/";
+const webUrl = "http://127.0.0.1:3000/";
 const adapterUrl = "http://127.0.0.1:4319/health";
 const npmPath = join(dirname(process.execPath), "npm");
+const loginService = `gui/${process.getuid()}/local.agenttempo`;
 const codexExecutable = [
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
   "/Applications/ChatGPT.app/Contents/Resources/codex",
   "/Applications/Codex.app/Contents/Resources/codex",
+  "/opt/homebrew/bin/codex",
+  "/usr/local/bin/codex",
 ].find((candidate) => existsSync(candidate));
 
 mkdirSync(stateDirectory, { recursive: true });
@@ -26,7 +31,7 @@ const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mill
 
 async function isReachable(url) {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
     return response.ok;
   } catch {
     return false;
@@ -62,8 +67,11 @@ async function startServices() {
   });
   child.unref();
   closeSync(logDescriptor);
+}
 
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+async function waitForServices() {
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
     if (await isReachable(webUrl) && await isReachable(adapterUrl)) return;
     await wait(500);
   }
@@ -73,10 +81,22 @@ async function startServices() {
 async function openAgentTempo() {
   const webReady = await isReachable(webUrl);
   const adapterReady = await isReachable(adapterUrl);
-  if (webReady !== adapterReady) await stopIncompleteInstance();
-  if (!webReady || !adapterReady) await startServices();
+  if (!webReady || !adapterReady) {
+    const managed = spawnSync("/bin/launchctl", ["print", loginService], { stdio: "ignore" }).status === 0;
+    if (managed) {
+      const started = spawnSync("/bin/launchctl", ["kickstart", loginService], { encoding: "utf8" });
+      if (started.status !== 0) throw new Error(started.stderr?.trim() || "Unable to start AgentTempo.");
+    } else {
+      if (webReady !== adapterReady) await stopIncompleteInstance();
+      await startServices();
+    }
+    await waitForServices();
+  }
 
-  const opener = spawn("/usr/bin/open", [webUrl], { detached: true, stdio: "ignore" });
+  if (process.argv.includes("--no-open")) return;
+  // Open the ready service directly: the separate focus helper can fail when
+  // Chrome's window or tab indexes change while it is searching them.
+  const opener = spawn("/usr/bin/open", ["-a", "/Applications/Google Chrome.app", webUrl], { detached: true, stdio: "ignore" });
   opener.unref();
 }
 
