@@ -10,6 +10,9 @@ const pidFile = join(stateDirectory, "dev-live.pid");
 mkdirSync(stateDirectory, { recursive: true });
 writeFileSync(pidFile, `${process.pid}\n`);
 
+process.env.AGENTTEMPO_DATA_DIR = join(stateDirectory, "state");
+process.env.HWM_ADAPTER_PORT = "4319";
+
 const children = [
   spawn(process.execPath, ["--watch", "scripts/codex-session-server.mjs"], { stdio: "inherit" }),
   spawn("npm", ["run", "dev"], { stdio: "inherit" }),
