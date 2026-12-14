@@ -3,12 +3,14 @@
 import { createServer } from "node:http";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { inspectCodexSessions, refreshPrioritySessions } from "./codex-session-adapter.mjs";
+import { watchRemoteHost } from "./agenttempo-core/remote-codex.mjs";
+import { watchSessions } from "./agenttempo-core/session-watch.mjs";
 import { CoreEventBus } from "./agenttempo-core/event-bus.mjs";
 import { legacyPayloadHash, migrateLegacyLocalStorage } from "./agenttempo-core/migrate-local-storage.mjs";
 import { retainedThreadIdsForRefresh } from "./agenttempo-core/session-retention.mjs";
@@ -58,6 +60,17 @@ const staticContentTypes = {
 let cache = null;
 let cacheAt = 0;
 let cacheRefreshPromise = null;
+let releaseTimer;
+// Only after a full catalog scan, never for incremental status updates.
+// Wait for response serialization to finish before releasing its scratch space.
+function releaseScanMemory() {
+  if (!globalThis.gc || releaseTimer) return;
+  releaseTimer = setTimeout(() => {
+    releaseTimer = undefined;
+    if (!cacheRefreshPromise) void globalThis.gc({ type: "major", execution: "async" });
+  }, 1200);
+  releaseTimer.unref();
+}
 let cacheRetentionKey = "";
 let alertConfig = null;
 let alertBaseline = new Map();
@@ -353,12 +366,15 @@ async function refreshSessionCache(force = false, requestedThreadIds = []) {
   // Keep a broad metadata index in memory so Project pickers and the global
   // Session search do not silently lose older, still-valid conversations.
   // Rollout parsing is cached by file metadata, so this does not re-read every
-  // full transcript on each 15-second refresh.
+  // full transcript during reconciliation.
   cacheRefreshPromise = inspectCodexSessions({ limit: 100, retainedThreadIds: retainedIds })
     .then((result) => {
       cache = result;
+      trackLocalFiles();
+      syncRemoteWatches();
       cacheAt = Date.now();
       cacheRetentionKey = retentionKey;
+      releaseScanMemory();
       return result;
     })
     .finally(() => {
@@ -464,10 +480,9 @@ async function serveSelfTools(request, response) {
   return true;
 }
 
-async function pollForNativeAlerts() {
+async function pollForNativeAlerts(snapshot) {
   if (pageConnections.size === 0 || !alertConfig) return;
   try {
-    const snapshot = await refreshSessionCache(true);
     const nextSignals = alertSignalsFrom(snapshot);
     if (!alertBaselineReady) {
       alertBaseline = nextSignals;
@@ -489,6 +504,89 @@ async function pollForNativeAlerts() {
   } catch (error) {
     process.stderr.write(`[native-alert] ${new Date().toISOString()} poll failed: ${error instanceof Error ? error.message : String(error)}\n`);
   }
+}
+
+let sessionWatch;
+// Files filtered from the board (such as subagents) can also stream output.
+// Discover each once and reconsider it at the minute reconciliation.
+const unlisted = new Set();
+const remoteWatches = new Map();
+
+function syncRemoteWatches() {
+  if (!sessionWatch) return;
+  const active = new Set(cache?.sources.remote.filter((source) => source.ok).map((source) => source.hostId));
+  for (const [id, close] of remoteWatches) {
+    if (!active.has(id)) {
+      close();
+      remoteWatches.delete(id);
+    }
+  }
+  for (const id of active) {
+    if (remoteWatches.has(id)) continue;
+    const close = watchRemoteHost(id, () => sessionWatch?.enqueue(null), () => {
+      if (remoteWatches.get(id) === close) remoteWatches.delete(id);
+    });
+    if (close) remoteWatches.set(id, close);
+  }
+}
+
+function stopWatching() {
+  sessionWatch?.close();
+  sessionWatch = undefined;
+  unlisted.clear();
+  for (const close of remoteWatches.values()) close();
+  remoteWatches.clear();
+}
+
+function trackLocalFiles() {
+  if (!sessionWatch || !cache) return;
+  const local = cache.threads.filter(thread => thread.rolloutPath?.startsWith(rolloutRoot + sep));
+  const priority = thread => thread.state === "running" || thread.state === "waiting";
+  local.sort((a,b) => Number(priority(b)) - Number(priority(a)) || b.recencyAt - a.recencyAt);
+  sessionWatch.track(local.map(thread => thread.rolloutPath));
+}
+
+function visibleSignal(thread) {
+  return [thread.state, thread.waitingKind, thread.latestTaskStartedAt,
+    thread.latestTaskCompletedAt, thread.latestUserMessageAt, thread.currentTask].join("|");
+}
+
+async function updateSessions(paths) {
+  if (!pageConnections.size) return;
+  if (cacheRefreshPromise) await cacheRefreshPromise;
+  const before = cache;
+  const known = new Map(before?.threads.map((thread) => [thread.rolloutPath, thread]));
+  if (paths.has(null)) unlisted.clear();
+  for (const path of paths) {
+    if (unlisted.has(path) && !known.has(path)) paths.delete(path);
+  }
+  if (!paths.size) return;
+  const full = !before || paths.has(null) || [...paths].some((path) => !known.has(path) || !existsSync(path));
+  if (full) {
+    await refreshSessionCache(true);
+    for (const path of paths) {
+      if (path && existsSync(path) && !cache.threads.some((thread) => thread.rolloutPath === path)) {
+        unlisted.add(path);
+      }
+    }
+  } else {
+    const next = await refreshPrioritySessions(before, paths);
+    // A concurrent manual refresh takes precedence. Replay any racing writes.
+    if (cache !== before || cacheRefreshPromise) {
+      for (const path of paths) sessionWatch?.enqueue(path);
+      return;
+    }
+    cache = next;
+    trackLocalFiles();
+    if (before.threads.length === next.threads.length && !next.threads.some((thread) =>
+      paths.has(thread.rolloutPath) && visibleSignal(thread) !== visibleSignal(known.get(thread.rolloutPath)))) return;
+  }
+  if (!pageConnections.size) return;
+  cacheAt = Date.now();
+  for (const response of pageConnections.values()) {
+    response.write("event: sessions-changed\ndata: refresh\n\n");
+  }
+  await pollForNativeAlerts(cache);
 }
 
 const server = createServer(async (request, response) => {
@@ -733,9 +831,23 @@ const server = createServer(async (request, response) => {
     });
     response.write("event: ready\ndata: connected\n\n");
     pageConnections.set(tabId, response);
+    // Browser windows reuse their existing SSE socket. The menu already
+    // listens to /v1/core/events, and only needs session updates here.
+    if (!tabId.startsWith("menu-")) {
+      const unsubscribe = coreEvents.subscribe(({ revision }) => {
+        response.write(`event: board-revision\ndata: ${revision}\n\n`);
+      });
+      response.once("close", unsubscribe);
+    }
+    sessionWatch ??= watchSessions(rolloutRoot, updateSessions);
+    trackLocalFiles();
+    syncRemoteWatches();
     request.on("close", () => {
       if (pageConnections.get(tabId) !== response) return;
       pageConnections.delete(tabId);
+      if (!pageConnections.size) {
+        stopWatching();
+      }
     });
     return;
   }
@@ -764,7 +876,15 @@ const server = createServer(async (request, response) => {
         });
         return;
       }
-      send(response, 200, await withLocalConfig(await refreshSessionCache(false, requestedThreadIds)), origin);
+      const result = await withLocalConfig(await refreshSessionCache(false, requestedThreadIds));
+      if (requestUrl.searchParams.get("view") === "menu") {
+        // The native panel needs no full message previews, project roots or runtime metadata.
+        const threads = result.threads.map(({ id, name, hostId, state, currentTask, latestTaskCompletedAt }) =>
+          ({ id, name, hostId, state, currentTask, latestTaskCompletedAt }));
+        send(response, 200, { threads, sources: { remote: result.sources.remote } }, origin);
+      } else {
+        send(response, 200, result, origin);
+      }
     } catch (error) {
       send(response, 500, { error: error instanceof Error ? error.message : String(error) }, origin);
     }
@@ -783,15 +903,11 @@ const presenceTimer = setInterval(() => {
       response.write(": keepalive\n\n");
     } catch {
       pageConnections.delete(tabId);
+      if (!pageConnections.size) stopWatching();
     }
   }
 }, 5_000);
 presenceTimer.unref();
-
-const alertTimer = setInterval(() => {
-  void pollForNativeAlerts();
-}, 15_000);
-alertTimer.unref();
 
 let shuttingDown = false;
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -799,7 +915,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(presenceTimer);
-    clearInterval(alertTimer);
+    stopWatching();
     server.close();
     for (const response of pageConnections.values()) response.end();
     pageConnections.clear();

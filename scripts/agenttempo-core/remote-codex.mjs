@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -110,4 +111,80 @@ export async function remoteCodexSnapshot({ state, readHost = readSSHMetadata, c
     return { hostId, ok: entry.ok, error: entry.error, threads: entry.ok ? threads : threads.map((t) => ({ ...t, state: "stale", reason: entry.error, remoteOffline: true })) };
   }));
   return { projects, threads: results.flatMap((r) => r.threads), sources: results.map(({ threads, ...r }) => ({ ...r, count: threads.length })) };
+}
+
+// Run in memory on the existing SSH host. Only a wake-up signal crosses the
+// connection. The normal read-only metadata path remains authoritative.
+async function watchRemoteLifecycle() {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const root = path.join((await import("node:os")).homedir(), ".codex", "sessions");
+  const offsets = new Map();
+  const changed = new Set();
+  let timer;
+  function inspect(name) {
+    const file = path.join(root, name);
+    let fd;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      const last = offsets.get(file) ?? 0;
+      const start = Math.max(0, size - 512 * 1024, last > size ? 0 : last);
+      const bytes = Buffer.alloc(size - start);
+      fs.readSync(fd, bytes, 0, bytes.length, start);
+      const end = bytes.lastIndexOf(10) + 1;
+      offsets.set(file, start + end);
+      return bytes.subarray(0, end).toString().split("\n").some((line) => {
+        if (!/task_started|task_complete|"user"/.test(line)) return false;
+        try {
+          const { type, payload } = JSON.parse(line);
+          return (type === "event_msg" && ["task_started", "task_complete"].includes(payload.type))
+            || (type === "response_item" && payload.role === "user");
+        } catch { return false; }
+      });
+    } catch {
+      offsets.delete(file);
+      return true;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  fs.watch(root, { recursive: true }, (_, name) => {
+    if (!name || !/^rollout-.*\.jsonl$/.test(path.basename(name))) return;
+    changed.add(name);
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      const updates = [...changed].map(inspect);
+      changed.clear();
+      if (updates.includes(true)) process.stdout.write("changed\n");
+    }, 450);
+  });
+  process.stdin.resume();
+  process.stdin.on("end", () => process.exit(0));
+  process.stdout.write("ready\n");
+}
+
+export function watchRemoteHost(hostId, onChange, onClose) {
+  const alias = hostId.match(/^remote-ssh-discovered:([a-zA-Z0-9][a-zA-Z0-9._-]*)$/)?.[1];
+  if (!alias) return;
+  const script = Buffer.from(`(${watchRemoteLifecycle.toString()})()`).toString("base64");
+  const child = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "--", alias,
+    "node", "-e", `"eval(Buffer.from('${script}','base64').toString())"`],
+    { stdio: ["pipe", "pipe", "ignore"] });
+  child.stdin.on("error", () => {});
+  child.on("error", (error) => console.warn("Remote watcher unavailable", error.message));
+  child.once("close", onClose);
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => {
+    if (line !== "changed") return;
+    const entry = hosts.get(hostId);
+    if (entry) entry.at = 0;
+    onChange();
+  });
+  return () => {
+    lines.close();
+    child.stdin.end();
+    child.kill();
+  };
 }

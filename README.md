@@ -1,39 +1,68 @@
 # AgentTempo
 
-![AgentTempo cover showing fictional projects and session statuses](docs/images/cover.png)
+AgentTempo is a local macOS dashboard for coordinating Codex projects and sessions. The native app combines an AppKit board with a SwiftUI menu bar panel. See which sessions are running, need input, or have an unread result, then open them in Codex.
 
-AgentTempo is a local macOS dashboard for coordinating Codex projects and sessions. See which sessions are running, need your input, or have an unread result, then open the session in Codex.
+![AgentTempo native board in dark mode with fictional projects and sessions](docs/images/native-board.png)
 
-## Dashboard
+## Board and Still Reader
 
-Project cards show all board-visible sessions in a compact grid. Each row includes the session status, latest activity, and a short preview. Drag to reorder project cards or sessions, and use the Projects shelf to move projects between Focus and On Deck.
+- Drag project cards to reorder them or move them between Focus and On Deck. Open Project Finder with **⌘F** or search session history with **⌘⇧F**.
+- Click **Reader** or press **⌘2** to open Still Reader inside the same window. Read Markdown, highlight and annotate passages, or write a draft. Use **⌘1** to return to the board.
+- Still Reader loads WebKit when opened. The main board uses AppKit. Closing the window releases the Reader view and reduces the board's graphics memory while the menu bar panel stays available.
 
-Use **Hide from board** to clear a session from its project card while keeping it searchable and linked to its project. Drag it back from the Sessions sidebar or use Undo after hiding it. New activity can bring hidden sessions back to the board.
+![Still Reader inside AgentTempo displaying fictional reading material](docs/images/still-reader.png)
 
-Project Finder opens with **⌘F**. The Sessions sidebar can search local conversations. Light, Dark, Eye Comfort and HKUL-inspired themes are available.
+Both screenshots were captured from the app with sample data.
 
-The screenshots show fictional projects, sessions and messages.
+## Build and run the macOS app
 
-![AgentTempo dashboard in light mode](docs/images/AgentTempo-interface-light.png)
-
-[Dark mode screenshot](docs/images/AgentTempo-interface-dark.png) · [High-resolution cover](docs/images/cover@2x.png)
-
-## Install and launch
-
-You need macOS, Node.js 22.15 or later, and a Codex runtime installed through Codex Desktop, ChatGPT Desktop, or the Codex CLI in a standard installation location.
+Use macOS 15 or later, Xcode command-line tools, Node.js 22.15 or later, a Rust toolchain with Cargo, and an installed Codex runtime. Open Codex once so its local session directory exists.
 
 ```sh
 git clone https://github.com/ChrisZhangWG/AgentTempo.git
 cd AgentTempo
 npm ci
-npm run launch
+npm ci --prefix macos/MenuBar/Reader
+cargo build --locked --release --manifest-path migration/rust/Cargo.toml --bin at-core
+bash macos/NativeBoard/build.sh "$PWD/build/native-0.4"
 ```
 
-The launcher starts the UI at [127.0.0.1:3000](http://127.0.0.1:3000/) and its adapter at port 4319, then opens Chrome. Run `npm run launch:background` to start the services without opening the browser.
+On a new installation, initialize an empty local workspace. The exclusive write preserves an existing workspace.
+
+```sh
+node --input-type=module <<'JS'
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createCoreState } from './scripts/agenttempo-core/schema.mjs';
+
+const folder = join(homedir(), 'Library/Application Support/AgentTempo/state');
+mkdirSync(folder, { recursive: true, mode: 0o700 });
+try {
+  writeFileSync(join(folder, 'core-v1.json'), JSON.stringify(createCoreState()), {
+    flag: 'wx', mode: 0o600,
+  });
+} catch (error) {
+  if (error.code !== 'EEXIST') throw error;
+}
+JS
+```
+
+Start the Rust backend in a terminal, then open the app from Finder or another terminal.
+
+```sh
+./migration/rust/target/release/at-core serve
+```
+
+```sh
+open "$PWD/build/native-0.4/AgentTempo.app"
+```
+
+The native app connects to the backend on port 4319. Optional Self Tools and online Reader voices depend on locally configured resources. The original browser app is also available via `npm run launch` and uses the same adapter port. Run only one adapter at a time.
 
 ## Local data and optional search
 
-Board order, session links, read state, and recovery copies are stored under `~/Library/Application Support/AgentTempo/state/`. Session refresh and Messages search work locally. macOS banners are optional and silent.
+Board order, session links, read state, and recovery copies are stored under `~/Library/Application Support/AgentTempo/state/`. Still Reader saves separately under `~/Library/Application Support/AgentTempo/Reader/`. Session refresh and Messages search work locally. macOS banners are optional and silent.
 
 AI search and Deeper search are optional. To enable them, set `OPENAI_API_KEY` in the adapter environment or in the ignored project file `.env.local`. Those searches send the query and selected conversation excerpts to the OpenAI API and use separate API billing. Use Messages search for local-only lookup.
 

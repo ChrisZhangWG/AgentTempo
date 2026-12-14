@@ -1,0 +1,240 @@
+import AppKit
+
+typealias Rect = NSRect
+typealias Pt = NSPoint
+struct Slot {let project:Project;var frame:Rect;let col:Int}
+enum Target:Equatable {
+    case reader,clearNotice,idle,bar,find,projects,theme(Int),tools,alerts,refresh,rail,deck,project(String),projectTool(String,String),row(String,String),status(String,String),action(String,String,String),result(String),restore(String),dismiss,undo
+}
+struct DragItem {
+    let id:String, start:Pt, source:Rect
+    var point:Pt
+    var index:Int?
+    var column:Int?
+    var onDeck=false
+    var session:Session?
+    var destination:String?
+    var before:String?
+}
+@MainActor final class BoardCanvas:NSView,NSSearchFieldDelegate {
+    let model:Model
+    let defaults = UserDefaults.standard
+    var theme:Int = 1
+    var colors:[NSColor] { Design.palettes[theme] }
+    var bg:NSColor{colors[0]};var panel:NSColor{colors[1]};var rail:NSColor{colors[2]}
+    var ink:NSColor{colors[3]};var secondary:NSColor{colors[4]};var muted:NSColor{colors[5]}
+    var quiet:NSColor{colors[6]};var line:NSColor{colors[7]};var hover:NSColor{colors[8]};var selected:NSColor{colors[9]}
+    var blue:NSColor{colors[10]};var green:NSColor{colors[11]};var orange:NSColor{colors[12]}
+    var regions=[(Rect,Target)](),pointer=Pt(x:-1,y:-1),pressed=Target.idle,origin=Pt.zero
+    var scroll:CGFloat=0,deckScroll:CGFloat=0,maxScroll:CGFloat=0,maxDeck:CGFloat=0
+    var deck=false,peek:String?,detail:String?,hiddenOnly=false,highlight:String?,notice="",undo:(()->Void)?
+    var search=NSSearchField(),searching=false,query="",selection=0
+    var matches:[Project]{model.projects.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.sessions.contains{$0.name.localizedCaseInsensitiveContains(query)}}}
+    var reading=false
+    var openReader:(()->Void)?
+    var library:SessionLibrary?
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    var carry:CarryView?
+    var stacked=Set<String>(),manual=[String:Int](),drag:DragItem?,base=[Slot](),slots=[Slot]()
+    var keyboard:(String,String)?,timer:Timer?,toastID=0,highlightID=0
+    var fonts=[Int:NSFont](),icons=[String:NSImage](),ages=[String:String]()
+    var slide=[String:Rect](),since:TimeInterval=0,transition:Timer?
+    var focus:[Project]{model.pendingFocus ?? model.focus}
+    var area:CGFloat{bounds.width - (deck ? 285:44)}
+    var columns:Int{max(1,Int((area-30)/314))}
+    override var isFlipped:Bool{true}
+    override var acceptsFirstResponder:Bool{true}
+    override var isOpaque:Bool{true}
+    init(_ model:Model,frame:Rect){
+        self.model=model
+        super.init(frame:frame)
+        if !Runtime.benchmark {
+            if let url=Bundle.main.url(forResource:"Initial",withExtension:"plist"),
+               let bytes=try? Data(contentsOf:url),
+               let values=try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any] {
+                defaults.register(defaults:values)
+            }
+            theme = min(3,max(0,defaults.object(forKey:"palette") as? Int ?? 1))
+            stacked = Set(defaults.stringArray(forKey:"stacks") ?? [])
+            manual = defaults.dictionary(forKey:"lanes") as? [String:Int] ?? [:]
+        }
+        search.delegate=self;search.placeholderString="Find project";search.font=Design.font(13)
+        search.isHidden=true;addSubview(search)
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.activeAlways,.mouseMoved,.mouseEnteredAndExited,.inVisibleRect],owner:self))
+        sync()
+    }
+    override func draw(_ dirtyRect:Rect){paint(dirtyRect)}
+    override func mouseMoved(with e:NSEvent){move(e)}
+    override func mouseExited(with e:NSEvent){pointer=Pt(x:-1,y:-1);peek=nil;needsDisplay=true}
+    override func mouseDown(with e:NSEvent){down(e)}
+    override func mouseUp(with e:NSEvent){up(e)}
+    override func mouseDragged(with e:NSEvent){dragged(e)}
+    override func rightMouseDown(with e:NSEvent){context(e)}
+    override func keyDown(with e:NSEvent){if !key(e){super.keyDown(with:e)}}
+    override func scrollWheel(with e:NSEvent){wheel(e)}
+    override func cancelOperation(_ sender:Any?){cancel()}
+    var detailScroll:CGFloat=0,detailMax:CGFloat=0, searchScroll=0
+    var deckItems:[Project]{model.projects.filter{$0.deck}}
+    required init?(coder:NSCoder){fatalError()}
+    func sync(){
+        guard !reading else{return}
+        ages.removeAll(keepingCapacity:true)
+        if model.focus.contains(where:{$0.sessions.contains{$0.state=="running"}}) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if timer == nil {
+                timer=Timer.scheduledTimer(withTimeInterval:1/12,repeats:true){[weak self] t in
+                    MainActor.assumeIsolated {
+                        guard let self else {t.invalidate();return}
+                        guard self.window?.occlusionState.contains(.visible)==true,self.drag==nil else{return}
+                        for s in self.slots {for (i,r) in s.project.sessions.enumerated() where r.state=="running" {
+                            self.setNeedsDisplay(Rect(x:s.frame.minX+13,y:s.frame.minY+51+CGFloat(i)*59,width:20,height:22))
+                        }}
+                    }
+                }
+            }
+        } else {timer?.invalidate();timer=nil}
+        needsDisplay=true
+    }
+    func font(_ size:CGFloat,_ strong:Bool)->NSFont{
+        let k=Int(size*4)+(strong ? 1:0)
+        if let f=fonts[k]{return f}
+        let f=Design.font(size,strong);fonts[k]=f;return f
+    }
+    func box(_ r:Rect,_ c:NSColor,_ radius:CGFloat=0,_ border:NSColor?=nil){
+        let p=NSBezierPath(roundedRect:r,xRadius:radius,yRadius:radius)
+        c.setFill();p.fill()
+        if let border {border.setStroke();p.lineWidth=1;p.stroke()}
+    }
+    @discardableResult func text(_ s:String,_ x:CGFloat,_ cy:CGFloat,_ w:CGFloat,_ size:CGFloat,_ color:NSColor,_ bold:Bool=false,_ align:NSTextAlignment = .left)->CGFloat{
+        guard w>1 else{return 0}
+        let f=font(size,bold)
+        let para=NSMutableParagraphStyle();para.lineBreakMode = .byTruncatingTail;para.alignment=align
+        let style:[NSAttributedString.Key:Any]=[.font:f,.foregroundColor:color,.paragraphStyle:para]
+        let str=s as NSString
+        let h=ceil(f.ascender-f.descender+f.leading)
+        str.draw(in:Rect(x:x,y:(cy-h/2).rounded(.down),width:w,height:h+3),withAttributes:style)
+        return min(w,ceil(str.size(withAttributes:style).width))
+    }
+    func icon(_ name:String,_ x:CGFloat,_ y:CGFloat,_ c:NSColor,_ size:CGFloat=12){
+        let k=name+String(describing:size)
+        if icons[k]==nil{icons[k]=NSImage(systemSymbolName:name,accessibilityDescription:nil)?.withSymbolConfiguration(.init(pointSize:size,weight:.regular))}
+        guard let image=icons[k] else{return}
+        let r=Rect(x:x-image.size.width/2,y:y-image.size.height/2,width:image.size.width,height:image.size.height)
+        let g=NSGraphicsContext.current!.cgContext
+        g.beginTransparencyLayer(in:r.insetBy(dx:-1,dy:-1),auxiliaryInfo:nil)
+        image.draw(in:r,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+        c.setFill();r.fill(using:.sourceIn);g.endTransparencyLayer()
+    }
+    var recording=true
+    func hit(_ r:Rect,_ a:Target){if recording{regions.append((r,a))}}
+    func at(_ p:Pt)->Target{regions.last{$0.0.contains(p)}?.1 ?? .idle}
+    func control(_ r:Rect,_ a:Target,_ symbol:String,_ label:String="",_ size:CGFloat=12){
+        let over=r.contains(pointer) && drag==nil
+        if over{box(r,selected,Design.control)}
+        hit(r,a)
+        let color=over ? ink:secondary
+        icon(symbol,label.isEmpty ? r.midX:r.minX+13,r.midY,color,size)
+        if !label.isEmpty{text(label,r.minX+26,r.midY,r.width-27,13,color)}
+    }
+    func badge(_ p:Project,_ x:CGFloat,_ y:CGFloat){
+        let c=Design.tone(p.rank,theme==1)
+        box(Rect(x:x,y:y,width:23,height:23),c.withAlphaComponent(0.14),6,c.withAlphaComponent(0.19))
+        text(Design.initials(p.name),x,y+11.5,23,10.5,c,true,.center)
+        if let color=p.sessions.contains(where:{$0.state=="waiting"}) ? orange:p.sessions.contains(where:{$0.state=="running"}) ? blue:nil {
+            box(Rect(x:x+18,y:y-3,width:8,height:8),color,4,hover)
+        }
+    }
+    func toolbar(){
+        let w=bounds.width
+        box(Rect(x:0,y:0,width:w,height:52),panel);box(Rect(x:0,y:51,width:w,height:1),line)
+        hit(Rect(x:0,y:0,width:w,height:52),.bar)
+        text("AgentTempo",88,19,110,13,ink,true)
+        text(model.connection.contains("Offline") ? "Offline" : model.connection.contains("Reconnect") ? "Reconnecting…" : "Saved on this Mac",88,34,115,11.5,muted)
+        let r=Rect(x:203,y:11,width:160,height:30)
+        box(r,hover,7,line);hit(r,.find);icon("magnifyingglass",220,26,muted)
+        text("Find project",232,26,99,13,muted)
+        box(Rect(x:332,y:16,width:25,height:19),selected,4);text("⌘F",332,26,25,10,muted,true,.center)
+        control(Rect(x:376,y:11,width:94,height:30),.projects,"archivebox","Projects")
+        icon("chevron.down",459,26,quiet,8)
+        let full=w>=1120
+        let start=w-(full ? (model.mode=="quiet" ? 465:495):255)
+        let compact=start<603
+        control(Rect(x:479,y:11,width:compact ? 34:89,height:30),.reader,"book",compact ? "":"Reader",13)
+        box(Rect(x:start-20,y:23,width:7,height:7),model.connection.hasPrefix("Local") && !model.connection.contains("offline") ? green:orange,4)
+        box(Rect(x:start,y:12,width:108,height:28),hover,8,line)
+        for (i,sym) in ["sun.max","moon","leaf","book"].enumerated(){
+            let a=Rect(x:start+2+CGFloat(i)*26,y:14,width:26,height:24)
+            if theme==i || a.contains(pointer){box(a,theme==i ? panel:selected,6)}
+            icon(sym,a.midX,26,theme==i ? ink:quiet,11);hit(a,.theme(i))
+        }
+        var x=start+114
+        for (i,(sym,title,width)) in [("command","Self Tools  ↗",112),("circle.circle","Alerts · "+model.alertName,model.mode=="quiet" ? 115:145),("arrow.clockwise","Refresh now",110)].enumerated(){
+            let length=full ? CGFloat(width):38
+            control(Rect(x:x,y:11,width:length,height:30),[Target.tools,.alerts,.refresh][i],sym,full ? title:"",11)
+            x+=length
+        }
+    }
+    func age(_ s:Session)->String{
+        if let t=ages[s.id]{return t}
+        guard let row=model.index?.rows[s.id],let at=row.latestMessageAt ?? row.nativeActivityAt ?? row.recencyAt.map({$0*1000}) else{return ""}
+        let m=Int(((Date().timeIntervalSince1970-at/1000)/60).rounded())
+        let h=Int((Double(m)/60).rounded()),d=Int((Double(h)/24).rounded())
+        let t=m<1 ? "now":m<60 ? "\(m)m":h<24 ? "\(h)h":d<30 ? "\(d)d":Date(timeIntervalSince1970:at/1000).formatted(.dateTime.day().month(.abbreviated))
+        ages[s.id]=t;return t
+    }
+    func row(_ p:Project,_ s:Session,_ r:Rect){
+        let x=r.minX,y=r.minY,active=r.contains(pointer) && drag==nil && !searching && (detail==nil || detail==p.id)
+        let focus=keyboard?.0==p.id && keyboard?.1==s.id
+        if active || s.pinned || focus {box(r,active || focus ? selected:hover,8)}
+        hit(r,.row(p.id,s.id))
+        let strong=["unread","waiting","running"].contains(s.state)
+        let c=s.state=="unread" ? green:s.state=="waiting" ? orange:s.state=="running" ? blue:quiet
+        let name=Signal(s.state)
+        if s.state=="running" {
+            let center=Pt(x:x+16,y:y+16)
+            let arc=NSBezierPath();let start=CGFloat(ProcessInfo.processInfo.systemUptime*300).truncatingRemainder(dividingBy:360)
+            arc.appendArc(withCenter:center,radius:5.5,startAngle:start,endAngle:start+95);c.setStroke();arc.lineWidth=1.7;arc.lineCapStyle = .round
+            box(Rect(x:x+10.5,y:y+10.5,width:11,height:11),.clear,5.5,c.withAlphaComponent(0.3));arc.stroke()
+        }else{icon(name.icon,x+16,y+16,c,11.5)}
+        let room=r.width-(active ? 119:85)
+        let len=text(s.name,x+34,y+16.5,room-(s.pinned ? 15:0),13,strong ? ink:secondary,strong)
+        if s.pinned{icon("pin",x+47+len,y+16,quiet,9)}
+        if active {
+            for (i,sym) in ["square.and.arrow.up.right","ellipsis","eye.slash"].enumerated(){
+                let a=Rect(x:r.maxX-27-CGFloat(i)*24,y:y+4,width:24,height:24)
+                control(a,.action(p.id,s.id,sym),sym,"",11)
+            }
+        }else{text(age(s),r.maxX-56,y+16,39,11,quiet,false,.right)}
+        var label=s.state=="unread" ? "Unread result":name.label
+        let canRead=s.state=="completed" || s.state=="unread"
+        let status=Rect(x:x+33,y:y+25,width:ceil((label as NSString).size(withAttributes:[.font:font(12,strong)]).width)+3,height:21)
+        if canRead{hit(status,.status(p.id,s.id))}
+        let toggle=canRead && active && status.contains(pointer)
+        if toggle {label=s.unread ? "Mark read":"Mark unread"}
+        let offset=text(label,x+34,y+34.5,120,12,toggle ? blue:strong ? c:muted,strong)
+        let message=s.task.isEmpty ? "Open in Codex to view the latest message":s.task
+        text("·  "+message.replacingOccurrences(of:"\n",with:" "),x+41+offset,y+34.5,r.width-56-offset,12,muted)
+    }
+}
+
+// One transient, layer-backed drag view. Keep the rest of the board still
+// between changes of insertion point. Discard the surface on drop or escape.
+final class CarryView:NSView {
+    let picture:NSImage
+    var point=Pt.zero
+    override var isFlipped:Bool{true}
+    override func hitTest(_ point:NSPoint)->NSView?{nil}
+    init(_ size:NSSize,draw:(Rect)->Void){
+        picture=NSImage(size:size)
+        super.init(frame:Rect(origin:.zero,size:size))
+        picture.lockFocusFlipped(true)
+        draw(bounds)
+        picture.unlockFocus()
+        wantsLayer=true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+    required init?(coder:NSCoder){fatalError()}
+    override func draw(_ dirty:Rect){
+        picture.draw(in:bounds,from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+
+    }
+}

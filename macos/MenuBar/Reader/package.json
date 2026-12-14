@@ -1,0 +1,1 @@
+{"name":"agenttempo-reader","private":true,"dependencies":{"entities":"7.0.1","marked":"18.0.11","turndown":"7.2.4","turndown-plugin-gfm":"1.0.2"},"devDependencies":{"@types/turndown":"^5.0.6"}}

@@ -1,0 +1,10 @@
+PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER, mtime REAL, offset INTEGER, id TEXT, title TEXT, internal INTEGER);
+      CREATE TABLE IF NOT EXISTS fingerprints (path TEXT PRIMARY KEY, digest TEXT);
+      CREATE TABLE IF NOT EXISTS messages (rowid INTEGER PRIMARY KEY, path TEXT, role TEXT, body TEXT);
+      CREATE INDEX IF NOT EXISTS messages_path ON messages(path);
+      CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(body, content='messages', content_rowid='rowid', tokenize='trigram');
+      CREATE TRIGGER IF NOT EXISTS messages_insert AFTER INSERT ON messages BEGIN INSERT INTO message_fts(rowid, body) VALUES (new.rowid, new.body); END;
+      CREATE TRIGGER IF NOT EXISTS messages_delete AFTER DELETE ON messages BEGIN INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.rowid, old.body); END;
+CREATE TABLE IF NOT EXISTS at_meta (revision INTEGER);
+INSERT INTO at_meta SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM at_meta);

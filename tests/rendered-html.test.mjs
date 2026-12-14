@@ -61,27 +61,27 @@ test("treats a task started after a newer user message as unfinished", () => {
 test("mirrors the authoritative Codex Project collection without inferred session folders", () => {
   const state = {
     "electron-saved-workspace-roots": [
-      "/Users/example/Documents/codex projects/New project",
-      "/Users/example/Documents/Orbit Store",
+      "/Users/demo/Documents/codex projects/New project",
+      "/Users/demo/Documents/Atlas Archive",
     ],
     "local-projects": {
-      "new": { id: "new", name: "New project", rootPaths: ["/Users/example/Documents/codex projects/New project"] },
-      "stock-current": { id: "stock-current", name: "Orbit Store", rootPaths: ["/Users/example/Documents/Orbit Store"] },
-      "stock-legacy": { id: "stock-legacy", name: "Orbit Store", rootPaths: ["/Users/example/Documents/codex projects/Orbit Store"] },
-      "smart": { id: "smart", name: "Atlas API", rootPaths: ["/Users/example/Documents/codex projects/Atlas API"] },
+      "new": { id: "new", name: "New project", rootPaths: ["/Users/demo/Documents/codex projects/New project"] },
+      "stock-current": { id: "stock-current", name: "Atlas Archive", rootPaths: ["/Users/demo/Documents/Atlas Archive"] },
+      "stock-legacy": { id: "stock-legacy", name: "Atlas Archive", rootPaths: ["/Users/demo/Documents/codex projects/Atlas Archive"] },
+      "smart": { id: "smart", name: "Studio Library", rootPaths: ["/Users/demo/Documents/codex projects/Studio Library"] },
     },
     "project-order": ["smart", "stock-current", "stock-legacy", "new"],
   };
   assert.deepEqual(
     codexProjectsFromState(state, [
-      "/Users/example/Documents/Orbit Store",
-      "/Users/example/Documents/codex projects/Atlas API/subfolder",
+      "/Users/demo/Documents/Atlas Archive",
+      "/Users/demo/Documents/codex projects/Studio Library/subfolder",
     ]),
     [
-      { id: "smart", name: "Atlas API", root: "/Users/example/Documents/codex projects/Atlas API", roots: ["/Users/example/Documents/codex projects/Atlas API"] },
-      { id: "stock-current", name: "Orbit Store", root: "/Users/example/Documents/Orbit Store", roots: ["/Users/example/Documents/Orbit Store"] },
-      { id: "stock-legacy", name: "Orbit Store", root: "/Users/example/Documents/codex projects/Orbit Store", roots: ["/Users/example/Documents/codex projects/Orbit Store"] },
-      { id: "new", name: "New project", root: "/Users/example/Documents/codex projects/New project", roots: ["/Users/example/Documents/codex projects/New project"] },
+      { id: "smart", name: "Studio Library", root: "/Users/demo/Documents/codex projects/Studio Library", roots: ["/Users/demo/Documents/codex projects/Studio Library"] },
+      { id: "stock-current", name: "Atlas Archive", root: "/Users/demo/Documents/Atlas Archive", roots: ["/Users/demo/Documents/Atlas Archive"] },
+      { id: "stock-legacy", name: "Atlas Archive", root: "/Users/demo/Documents/codex projects/Atlas Archive", roots: ["/Users/demo/Documents/codex projects/Atlas Archive"] },
+      { id: "new", name: "New project", root: "/Users/demo/Documents/codex projects/New project", roots: ["/Users/demo/Documents/codex projects/New project"] },
     ],
   );
 });
@@ -170,7 +170,7 @@ test("server-renders the single-console product shell", async () => {
   assert.match(html, /<title>AgentTempo — Workstreams and Agent Status<\/title>/i);
   assert.match(html, /AgentTempo/);
   assert.match(html, /Refreshing…/);
-  assert.match(html, /Auto every 15s/);
+  assert.match(html, /Live · 60s backup/);
   assert.match(html, /Alerts · [\s\S]*?Balanced/);
   assert.match(html, /Enable Chrome fallback/);
   assert.doesNotMatch(html, /Mirrored automatically from Codex/);
@@ -193,7 +193,7 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   const launcher = await readFile(new URL("../scripts/launcher/start-agenttempo.mjs", import.meta.url), "utf8");
   const packageJson = await readFile(new URL("../package.json", import.meta.url), "utf8");
 
-  assert.match(page, /setInterval\([^;]+15_000/s);
+  assert.match(page, /setInterval\([^;]+60_000/s);
   assert.match(page, /http:\/\/127\.0\.0\.1:4319\/self-tools\//);
   assert.match(page, /target="agenttempo-self-tools"/);
   assert.match(page, /aria-label="Open Self Tools"/);
@@ -222,7 +222,7 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(page, /coreHydrationTargetRef\.current = \{ \.\.\.core, pendingSessionIntent: null \}/);
   assert.match(page, /if \(!hasSameCoreContent\(target, renderedState\)\) return/);
   assert.match(page, /workstreams: workstreams\.map\(\(\{ id, title, subtitle \}\) => \(\{ id, title, subtitle \}\)\)/);
-  assert.doesNotMatch(page, /\/Users\/example/);
+  assert.doesNotMatch(page, /\/Users\/chris/);
   assert.match(page, /codexNewProjectRoot/);
   assert.match(page, /client\.createSession\(workstreamId, taskId, requestId\)/);
   assert.doesNotMatch(page, /codex:\/\/threads\/new/);
@@ -320,9 +320,9 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.doesNotMatch(page, /className={`overview-project-rail/);
   assert.match(page, /overviewDraggingWorkstreamId/);
   assert.match(page, /pinOverviewWorkstream/);
-  assert.match(page, /function ChooseSessionsIcon/);
+  assert.match(page, /function ShowOnBoardIcon/);
   assert.match(page, /function OpenInCodexIcon/);
-  assert.match(page, /aria-label={`View sessions for \$\{group\.workstream\.title\}`}/);
+  assert.match(page, /aria-label={`Hidden sessions for \$\{group\.workstream\.title\}`}/);
   assert.match(await readFile(new URL("../app/globals.css", import.meta.url), "utf8"), /grid-template-columns: 27px minmax\(0, 1fr\) 98px/);
   assert.match(await readFile(new URL("../app/globals.css", import.meta.url), "utf8"), /grid-template-columns: repeat\(3, 30px\)/);
   assert.match(page, /Open \$\{group\.workstream\.title\} in Codex/);
@@ -330,7 +330,8 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(page, /overviewSessionCreationPending = creatingSession\?\.workstreamId === group\.workstream\.id/);
   assert.doesNotMatch(page, />Codex ↗<\/a>/);
   assert.match(page, /function HideFromBoardIcon/);
-  assert.doesNotMatch(page, /studio-stack-toggle/);
+  assert.match(page, /studio-stack-toggle/);
+  assert.match(page, /aria-pressed=\{stacked\}/);
   assert.match(tempoCss, /data-masonry="on"/);
   assert.match(page, /function LocateIcon/);
   assert.match(page, /className="overview-session-more"/);
@@ -360,7 +361,7 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(page, /OVERVIEW_DISMISSED_THREADS_KEY/);
   assert.match(page, /overviewPinnedThreadIds/);
   assert.doesNotMatch(page, /SessionPickerSearch|Add sessions|overviewPickerWorkstreamId/);
-  assert.match(page, /Search in the Sessions sidebar and drag a session here/);
+  assert.match(page, /Nothing is hidden here/);
   assert.doesNotMatch(tempoCss, /search-results-open[^{}]*\{[^}]*--right-rail\s*:/);
   assert.match(page, /function hideSessionFromBoard/);
   assert.doesNotMatch(page, /Unlink from this Project/);
@@ -407,21 +408,17 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(page, /latestUserMessageAt/);
   assert.match(page, /latestTaskCompletedAt/);
   assert.match(page, /COMPLETION_CURSORS_KEY/);
-  assert.match(page, /latestCompletion > observedCompletion/);
-  assert.match(page, /hasNewTimestampedCompletion\(latestCompletion, observedCompletion, previous\?\.state, wasDiscoveredAfterBaseline\)/);
+  assert.match(page, /at <= \(previous\[thread.id\] \?\? 0\) \|\| unreadThreadIds\[thread.id\] !== at/);
   assert.match(page, /COMPLETION_CURSOR_CLEANUP_KEY/);
   assert.doesNotMatch(page, /overviewPriorityThreads/);
   assert.doesNotMatch(page, /Priority sessions/);
-  assert.match(page, /thread\.state !== "completed" && unreadSince/);
-  assert.match(page, /setPendingReadStateMutations/);
-  assert.match(page, /setThreadUnread\(threadId, false, undefined, completedAt\)/);
   assert.match(page, /writer\.mutate\(\(\) => client\.setThreadUnread/);
   assert.match(page, /className={`session-read-toggle/);
   assert.match(page, /\{!task\.completed && <ReadStateButton/);
   assert.match(adapter, /latestUserMessageAt/);
   assert.match(adapter, /latestTaskCompletedAt/);
   assert.match(adapter, /\["running", "waiting", "stale"\]\.includes\(thread\.state\)/);
-  assert.match(adapter, /createReadStream\(file\.path/);
+  assert.match(adapter, /handle\.createReadStream\(\{\s*start, end: info\.size - 1/);
   assert.doesNotMatch(adapter, /readFile\(file\.path,\s*"utf8"\)/);
   assert.match(page, /queue-session-title/);
   assert.match(page, /function selectWorkstream\(workstreamId: string\) \{\s+closeOverview\(\);\s+setSelected\(workstreamId\);\s+\}/);
@@ -506,12 +503,10 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(page, /AgentTempo native alert test/);
   assert.doesNotMatch(page, /Notification sound volume/);
   assert.match(page, /30_000/);
-  assert.match(page, /newlyUnreadThreads\.push\(thread\)/);
+  assert.match(page, /unreadIds\.has\(thread.id\) && !promotedUnreadThreadIds.current.has\(thread.id\)/);
   assert.match(page, /showSystemNotification\("Result ready"/);
   assert.doesNotMatch(page, /if \(!isCurrentWorkstream\)/);
-  assert.match(page, /if \(hasNewCompletion && isLinked\) \{/);
   assert.match(page, /thread\.state === "waiting"/);
-  assert.match(page, /hasObservedThreadStates/);
   assert.match(page, /New result/);
   assert.match(page, /new EventSource\(`/);
   assert.match(page, /\/api\/page-presence\?tabId=/);
@@ -530,10 +525,11 @@ test("includes automatic local refresh and persistent thread grouping", async ()
   assert.match(server, /config: \{ newProjectRoot \}/);
   assert.match(server, /baselineReady: alertBaselineReady/);
   assert.match(server, /function alertSignalsFrom\(/);
-  assert.match(server, /15_000/);
+  assert.match(server, /watchSessions\(rolloutRoot, updateSessions\)/);
   assert.match(server, /text\/event-stream/);
   assert.match(server, /pageConnections\.size === 0/);
-  assert.match(server, /15_000/);
+  assert.match(server, /event: sessions-changed/);
+  assert.match(page, /addEventListener\("sessions-changed"/);
   assert.match(liveRunner, /dev-live\.pid/);
   assert.match(liveRunner, /spawn\(process\.execPath, \["--watch", "scripts\/codex-session-server\.mjs"\]/);
   assert.match(liveRunner, /child\.on\("exit"/);

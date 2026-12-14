@@ -16,7 +16,7 @@ export function openCodexUrl(url: string, owner: Document = document) {
 }
 
 /** Bubble after React's handlers so read-state and new-session intent still update. */
-export function installCodexNavigation(owner: Document = document) {
+export function installCodexNavigation(owner: Document = document, openUnread?: (url: string) => boolean) {
   const onClick = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const target = event.target as Element | null;
@@ -24,7 +24,7 @@ export function installCodexNavigation(owner: Document = document) {
     const url = link?.getAttribute("href");
     if (!url || !/^codex:\/\//i.test(url)) return;
     event.preventDefault();
-    openCodexUrl(url, owner);
+    if (!openUnread?.(url)) openCodexUrl(url, owner);
   };
   owner.addEventListener("click", onClick);
   return () => {

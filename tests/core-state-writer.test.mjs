@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentTempoCoreClient, CoreConflictError, CoreStateWriter } from "../app/lib/agenttempo-core-client.ts";
-import { rebaseCoreSnapshot } from "../app/lib/agenttempo-core-client.ts";
+import { rebaseCoreSnapshot, hasSameCoreContent } from "../app/lib/agenttempo-core-client.ts";
 
 test("concurrent cabinet actions preserve other windows' additions and local returns", () => {
   const initial = state();
@@ -386,4 +386,40 @@ test("a revision-only conflict retries without asking the user to reload", async
   assert.equal(attempts, 2);
   assert.equal(conflicts, 0);
   assert.equal(writer.hasUnsavedChanges, false);
+});
+
+test("a menu lane update is rendered without an echo write or replacing a pending edit", async () => {
+  const writes = [];
+  const client = new AgentTempoCoreClient();
+  client.replace = async (next) => {
+    writes.push(next);
+    return { ...next, revision: next.revision + 1 };
+  };
+  const writer = new CoreStateWriter(client, () => {}, () => {}, () => {}, state());
+  const stored = state(1);
+  stored.overview.projectLanes.a = "on-deck";
+  assert.equal(writer.acceptRemote(stored), true);
+  writer.queue(structuredClone(stored));
+  assert.equal(writes.length, 0);
+  assert.equal(writer.acceptRemote(state()), false);
+  const local = structuredClone(stored);
+  local.overview.projectRailHidden = true;
+  writer.queue(local);
+  assert.equal(writer.acceptRemote(state(2)), false);
+  await writer.whenIdle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].overview.projectLanes.a, "on-deck");
+  assert.equal(writes[0].overview.projectRailHidden, true);
+});
+
+test("snapshot comparison ignores JSON key order but preserves session order and read changes", () => {
+  const left = state(), right = state(2);
+  left.overview.selectedThreads = { p: ["a", "b"], q: [], missing: undefined };
+  right.overview.selectedThreads = { q: [], p: ["a", "b"] };
+  assert.equal(hasSameCoreContent(left, right), true);
+  right.overview.selectedThreads.p.reverse();
+  assert.equal(hasSameCoreContent(left, right), false);
+  right.overview.selectedThreads.p.reverse();
+  right.attention.unreadSince = { b: 1 };
+  assert.equal(hasSameCoreContent(left, right), false);
 });

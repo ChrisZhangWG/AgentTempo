@@ -1,0 +1,68 @@
+{
+  "/health": {
+    "keys": [
+      "alerts",
+      "ok",
+      "service"
+    ]
+  },
+  "/api/v1/core/state": {
+    "keys": [
+      "degraded",
+      "state",
+      "writeToken"
+    ]
+  },
+  "/api/codex-sessions": {
+    "keys": [
+      "config",
+      "counts",
+      "generatedAt",
+      "projects",
+      "projectsAuthoritative",
+      "sources",
+      "threads"
+    ],
+    "thread": [
+      "attachedThread",
+      "completionScope",
+      "currentTask",
+      "cwd",
+      "evidence",
+      "forkedFromId",
+      "id",
+      "latestAgentActivityAt",
+      "latestMessageAt",
+      "latestTaskCompletedAt",
+      "latestTaskStartedAt",
+      "latestUserMessageAt",
+      "name",
+      "preview",
+      "reason",
+      "recencyAt",
+      "rolloutPath",
+      "source",
+      "state"
+    ]
+  },
+  "/api/codex-sessions?view=menu": {
+    "keys": [
+      "sources",
+      "threads"
+    ],
+    "thread": [
+      "currentTask",
+      "id",
+      "latestTaskCompletedAt",
+      "name",
+      "state"
+    ]
+  },
+  "/api/v1/core/views/focus": {
+    "keys": [
+      "projects",
+      "revision",
+      "updatedAt"
+    ]
+  }
+}

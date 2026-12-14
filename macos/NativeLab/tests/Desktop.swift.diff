@@ -1,0 +1,47 @@
+--- Desktop.swift
++++ Desktop.swift
+@@ -50,8 +50,8 @@
+ 
+ /// Lifetime of the full board. The menu model never owns a web view.
+ @MainActor final class Desktop: NSObject, NSWindowDelegate, WKNavigationDelegate {
+-    private var window: NSWindow?
+-    private var web: WKWebView?
++    var window: NSWindow?
++    var web: WKWebView?
+     private let model: Model
+     init(model: Model) { self.model = model }
+     private var checking = false
+@@ -101,7 +101,7 @@
+             win.menuModel = model
+             config.userContentController.add(win, name: "openUnread")
+             config.userContentController.add(win, name: "titlebar")
+-            let view = WKWebView(frame: .zero, configuration: config)
++            config.websiteDataStore = .nonPersistent();let view = WKWebView(frame: .zero, configuration: config)
+             view.navigationDelegate = self
+             view.allowsLinkPreview = false
+             view.allowsBackForwardNavigationGestures = false
+@@ -110,21 +110,17 @@
+             web = view
+             view.load(html, mimeType: "text/html", characterEncodingName: "utf-8", baseURL: origin)
+         }
+-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+-        NSApp.activate(ignoringOtherApps: true)
+-        window?.deminiaturize(nil)
+-        window?.makeKeyAndOrderFront(nil)
+-        window?.makeFirstResponder(web)
++        window?.ignoresMouseEvents=true;window?.level=NSWindow.Level(rawValue:-2);window?.orderFrontRegardless()
+     }
+ 
+     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+         guard let url = action.request.url else { decisionHandler(.cancel); return }
+         if url.scheme == "codex", webView.url == origin {
+-            NSWorkspace.shared.open(url)
++            _ = url
+         } else if url.scheme == "http", url.host == "127.0.0.1", url.port == 4319,
+                   url.path.hasPrefix("/self-tools"), action.navigationType == .linkActivated {
+-            NSWorkspace.shared.open(url)
++            _ = url
+         } else if url.absoluteString == "about:blank" || (url == origin && action.navigationType == .other) {
+             decisionHandler(.allow)
+             return

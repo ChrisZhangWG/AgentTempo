@@ -1,3 +1,25 @@
+/* Use the regular Chinese face for all UI weights, including unread titles. */
+@font-face {
+  font-family: "Tempo Songti";
+  src: local("STSongti-SC-Regular"), local("Songti SC Regular");
+  font-weight: 100 900;
+  unicode-range: U+2E80-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF01-FF60, U+20000-323AF;
+}
+
+@font-face {
+  font-family: "Allo";
+  src: url("/fonts/allo/Allo-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Allo";
+  src: url("/fonts/allo/Allo-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
 /* ==========================================================================
    AgentTempo — board design system
    Replaces studio.css, session-signals.css, polish.css, microinteractions.css
@@ -130,7 +152,7 @@ html[data-theme="hkul"] {
   --t-base: 180ms;
   --t-slow: 240ms;
 
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-ui: "Allo", "Tempo Songti", "Songti SC", SimSun, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 
 /* ---------- Base --------------------------------------------------------- */
@@ -319,9 +341,9 @@ html #studio-app .overview-zone { min-width: 0; }
 
 /* Board grid. Masonry (see use-board-masonry.ts) turns on via data-masonry. */
 html #studio-app .overview-zone-grid {
-  --masonry-unit: 4px; --masonry-gap: 14px;
+  --masonry-unit: 2px; --masonry-gap: 14px; --masonry-min-width: 300px;
   position: relative; display: grid; margin: 0;
-  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--masonry-min-width), 100%), 1fr));
   grid-auto-flow: row; grid-auto-rows: auto; align-items: start; justify-content: stretch;
   column-gap: var(--masonry-gap); row-gap: var(--masonry-gap);
 }
@@ -342,31 +364,62 @@ html #studio-app .overview-zone-grid .project-cluster {
 html #studio-app .overview-zone-grid .project-cluster:hover { box-shadow: var(--shadow-card-hover); }
 @starting-style { html #studio-app .overview-zone-grid .project-cluster { opacity: 0; } }
 
+/* Header band: a tinted strip with the project's monogram, so each card has a clear top. */
+html #studio-app .project-tone-0 { --tone: #2e6ad6; }
+html #studio-app .project-tone-1 { --tone: #7656c8; }
+html #studio-app .project-tone-2 { --tone: #1d8585; }
+html #studio-app .project-tone-3 { --tone: #b06d12; }
+html #studio-app .project-tone-4 { --tone: #c2456b; }
+html #studio-app .project-tone-5 { --tone: #3f8a3a; }
+html[data-theme="dark"] #studio-app [class*="project-tone-"] { --tone-ink: color-mix(in srgb, var(--tone) 55%, #ffffff); --tone-soft: color-mix(in srgb, var(--tone) 26%, var(--surface)); }
+html #studio-app [class*="project-tone-"] { --tone-ink: var(--tone); --tone-soft: color-mix(in srgb, var(--tone) 13%, var(--surface)); }
 html #studio-app .project-cluster > header {
+  --card-head: color-mix(in srgb, var(--canvas) 55%, var(--surface));
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px;
-  min-height: 0; margin: 0; padding: 10px 8px 4px 14px; border: 0; background: transparent;
+  min-height: 0; margin: 0 0 4px; padding: 7px 10px 7px 12px; border: 0; border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-card) var(--radius-card) 0 0; background: var(--card-head);
 }
+html[data-theme="dark"] #studio-app .project-cluster > header { --card-head: color-mix(in srgb, #ffffff 3%, var(--surface)); }
 html #studio-app .overview-project-drag-zone {
-  display: block !important; min-width: 0; padding: 2px 0; border-radius: 6px; background: transparent;
+  display: flex !important; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; min-width: 0; padding: 0; border-radius: 6px; background: transparent;
   cursor: grab; user-select: none; touch-action: none;
 }
+html #studio-app .studio-project-mark {
+  position: relative; flex: none; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 6px;
+  background: var(--tone-soft, var(--selected)); color: var(--tone-ink, var(--ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone, var(--muted)) 18%, transparent);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .02em; line-height: 1;
+}
+/* Status rides on the tile as a small badge. */
+html #studio-app .studio-project-mark::after {
+  content: ""; position: absolute; right: -2px; top: -2px; width: 7px; height: 7px; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--card-head); display: none;
+}
+html #studio-app .studio-project-mark[data-state="attention"]::after { display: block; background: var(--orange); }
+html #studio-app .studio-project-mark[data-state="running"]::after { display: block; background: var(--blue); animation: at-badge 2.2s var(--ease-out) infinite; }
+@keyframes at-badge { 0% { box-shadow: 0 0 0 2px var(--card-head), 0 0 0 2px color-mix(in srgb, var(--blue) 45%, transparent); } 70%, 100% { box-shadow: 0 0 0 2px var(--card-head), 0 0 0 7px transparent; } }
+html #studio-app .studio-project-heading { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; }
 html #studio-app .overview-project-drag-zone:hover { background: transparent; }
 html #studio-app .overview-project-drag-zone:active { cursor: grabbing; }
 html #studio-app .studio-project-grip {
-  position: absolute; left: 1px; top: 12px; width: 12px; height: 20px; padding: 0; margin: 0;
+  position: absolute; left: -1px; top: calc(50% - 10px); width: 12px; height: 20px; padding: 0; margin: 0;
   border: 0; background: transparent; color: var(--quiet); font-size: 12px; line-height: 20px; cursor: grab;
   opacity: 0; transition: opacity var(--t-fast) ease;
 }
 html #studio-app .project-cluster:hover .studio-project-grip,
 html #studio-app .studio-project-grip:focus-visible { opacity: 1; }
-html #studio-app .overview-project-drag-copy { display: flex; flex-direction: column; min-width: 0; }
+html #studio-app .overview-project-drag-copy { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; flex: 1; }
 html #studio-app .project-cluster > header h3 {
-  display: flex; align-items: center; gap: 7px; min-width: 0; margin: 0;
-  font-size: 13.5px; line-height: 20px; font-weight: 600; letter-spacing: -.012em; color: var(--ink);
+  display: block; min-width: 0; margin: 0;
+  font-size: 14px; line-height: 19px; font-weight: 650; letter-spacing: -.014em; color: var(--ink);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+html #studio-app .project-cluster > header small > span + span::before { content: "·"; margin: 0 5px; color: var(--quiet); font-weight: 400; }
+html #studio-app .project-cluster > header small > [data-kind="wait"] { color: var(--orange); font-weight: 600; }
+html #studio-app .project-cluster > header small > [data-kind="unread"] { color: var(--green); font-weight: 550; }
+html #studio-app .project-cluster > header small > [data-kind="run"] { color: var(--blue); font-weight: 550; }
 html #studio-app .project-cluster > header small {
-  display: block; margin-top: 1px; font-size: 11.5px; line-height: 16px; color: var(--muted);
+  display: block; flex: none; max-width: 46%; margin-left: auto; font-size: 11.5px; line-height: 16px; color: var(--muted);
   font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 html #studio-app .studio-project-state { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
@@ -378,12 +431,20 @@ html #studio-app .studio-project-state[data-state="running"]::after {
   content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid var(--blue);
   opacity: 0; animation: at-breathe 2.2s var(--ease-out) infinite;
 }
+/* Swap status for actions without changing card height or drag geometry. */
+html #studio-app .project-cluster:is(:hover, :focus-within) > header small { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  html #studio-app .project-cluster:is(:hover, :focus-within) > header .studio-project-heading { padding-right: 106px; }
+}
+html #studio-app .project-cluster > header { grid-template-columns: minmax(0, 1fr); }
 html #studio-app .overview-project-actions {
+  position: absolute; right: 6px; top: 0; bottom: 0; align-self: stretch; z-index: 2;
   display: flex !important; flex-direction: row !important; align-items: center; gap: 0; width: auto; min-width: 0 !important;
-  opacity: 0; transform: translateX(3px);
+  padding-left: 22px; background: linear-gradient(to right, transparent, var(--card-head) 20px);
+  opacity: 0; transform: translateX(3px); pointer-events: none;
   transition: opacity var(--t-fast) ease, transform var(--t-base) var(--ease-out);
 }
-html #studio-app .project-cluster:is(:hover, :focus-within) .overview-project-actions { opacity: 1; transform: none; }
+html #studio-app .project-cluster:is(:hover, :focus-within) .overview-project-actions { opacity: 1; transform: none; pointer-events: auto; }
 html #studio-app .overview-project-actions .task-action-svg { width: 15px; height: 15px; }
 html #studio-app .overview-project-actions > .overview-project-icon-action[aria-busy="true"] { animation: at-spin 1s linear infinite; }
 
@@ -394,6 +455,62 @@ html #studio-app .project-cluster .studio-card-preview {
 }
 html #studio-app .studio-empty-project { padding: 6px 8px 10px; color: var(--quiet); font-size: 12px; line-height: 1.5; }
 
+
+/* Stacked cards (user's choice, per project) --------------------------- */
+/* Like a stack of toasts: every session is its own small card. Stacked, the
+   ones behind sit under the front card, each a little smaller, showing only
+   an edge. Fanning out slides the SAME cards into a list, and back again. */
+html #studio-app .project-cluster[data-stacked="true"] {
+  --row-h: 50px; --row-gap: 6px; --peek: 7px;
+  --deck-ease: cubic-bezier(.32, .72, 0, 1);
+}
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview {
+  gap: var(--row-gap); padding: 6px 8px 10px; box-sizing: content-box;
+  height: calc(var(--row-h) + var(--peek) * min(var(--count) - 1, 2));
+  transition: height 360ms var(--deck-ease);
+}
+html #studio-app .project-cluster[data-stacked="true"][data-peek="true"] .studio-card-preview {
+  height: calc(var(--count) * (var(--row-h) + var(--row-gap)) - var(--row-gap));
+}
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article {
+  --row-bg: var(--surface);
+  height: var(--row-h); box-sizing: border-box; overflow: hidden; z-index: calc(20 - var(--i, 0));
+  border-radius: 10px; box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(20 20 15 / .05);
+  transform-origin: 50% 100%;
+  transition: transform 360ms var(--deck-ease), opacity 260ms ease, background-color var(--t-fast) ease;
+  transition-delay: calc(var(--i, 0) * 14ms);
+}
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article[data-session-signal="needs-you"] { --row-bg: color-mix(in srgb, var(--orange) 7%, var(--surface)); }
+/* Resting deck: card i slides up behind the front one, a step smaller, an edge peeking below. */
+html #studio-app .project-cluster[data-stacked="true"]:not([data-peek="true"]) .studio-card-preview > article:not(:first-of-type) {
+  transform: translateY(calc(var(--i) * (var(--peek) - var(--row-h) - var(--row-gap)))) scale(calc(1 - var(--i) * .05));
+  pointer-events: none;
+}
+html #studio-app .project-cluster[data-stacked="true"]:not([data-peek="true"]) .studio-card-preview > article:not(:first-of-type) > * { opacity: 0; transition: opacity 160ms ease; }
+html #studio-app .project-cluster[data-stacked="true"][data-peek="true"] .studio-card-preview > article > * { opacity: 1; transition: opacity 220ms ease calc(var(--i, 0) * 14ms + 60ms); }
+html #studio-app .project-cluster[data-stacked="true"]:not([data-peek="true"]) .studio-card-preview > article:nth-of-type(n+4) { opacity: 0; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(1) { --i: 0; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(2) { --i: 1; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(3) { --i: 2; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(4) { --i: 3; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(5) { --i: 4; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(6) { --i: 5; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(7) { --i: 6; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(8) { --i: 7; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(9) { --i: 8; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(10) { --i: 9; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(11) { --i: 10; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(12) { --i: 11; }
+html #studio-app .project-cluster[data-stacked="true"] .studio-card-preview > article:nth-of-type(n+13) { --i: 12; }
+html #studio-app .studio-stack-toggle[aria-pressed="true"] { color: var(--ink); }
+
+/* Fanned out on hover: floats over the cards below, the board does not move. */
+html #studio-app .studio-project-slot[data-peeking="true"] { z-index: 30; }
+html #studio-app .project-cluster[data-peek] {
+  position: absolute !important; top: 0; left: 0; right: 0; z-index: 30;
+  box-shadow: var(--shadow-pop) !important;
+}
+html #studio-app .project-cluster[data-peek="closing"] { box-shadow: var(--shadow-card) !important; transition: box-shadow 300ms ease; }
 
 /* Board drag & drop states */
 /* The carried project leaves a hatched slot of its own size behind. */
@@ -428,12 +545,8 @@ html #studio-app .studio-empty-lane {
   grid-column: 1 / -1; display: grid; place-items: center; min-height: 140px;
   border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); font-size: 12.5px;
 }
-html #studio-app .overview-board[data-folder-over="true"] .focus-zone-grid { outline: none; }
-html #studio-app .overview-board[data-folder-over="true"] .focus-zone-grid::after {
-  content: "Release to put it back on the board"; grid-column: 1 / -1; grid-row-end: span 30; align-self: start;
-  display: grid; place-items: center; min-height: 96px; border: 1.5px dashed color-mix(in srgb, var(--blue) 45%, var(--line));
-  border-radius: var(--radius-card); background: color-mix(in srgb, var(--blue-soft) 60%, transparent); color: var(--blue-strong); font-size: 12.5px;
-}
+html #studio-app .overview-zone-grid .project-cluster[data-pointer-dragging="restore"],
+html #studio-app .project-cluster[data-landing="true"] { visibility: hidden; }
 
 /* ---------- Session rows (card, sheet) --------------------------------- */
 html #studio-app [data-session-signal] { --signal: var(--quiet); }
@@ -472,8 +585,9 @@ html #studio-app .overview-session-copy { grid-column: 2; display: block; min-wi
 html #studio-app .overview-session-title {
   display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0;
 }
+/* Title shrinks to its text so the pin sits right after it, clear of the hover buttons. */
 html #studio-app .overview-session-title > strong {
-  flex: 1 1 auto; min-width: 0; display: block; margin: 0;
+  flex: 0 1 auto; min-width: 0; display: block; margin: 0;
   font-size: 13px; line-height: 18px; font-weight: 500; letter-spacing: -.006em; color: var(--ink);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
@@ -482,11 +596,17 @@ html #studio-app .overview-session-card[data-session-signal="unknown"] .overview
 html #studio-app .overview-session-card[data-session-unread] .overview-session-title > strong,
 html #studio-app .overview-session-card[data-session-signal="needs-you"] .overview-session-title > strong { font-weight: 600; }
 html #studio-app .studio-row-age {
-  flex: none; font-size: 11px; line-height: 18px; color: var(--quiet); font-variant-numeric: tabular-nums;
+  flex: none; margin-left: auto; font-size: 11px; line-height: 18px; color: var(--quiet); font-variant-numeric: tabular-nums;
   transition: opacity var(--t-fast) ease;
 }
 html #studio-app .studio-session-pin { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; color: var(--quiet); background: none; }
 html #studio-app .studio-session-pin svg { width: 12px; height: 12px; }
+
+/* Pinned sessions: only a faint neutral wash, so they read as "kept here" without shouting. */
+html #studio-app .overview-session-card[data-session-pinned="true"] { --row-bg: color-mix(in srgb, var(--canvas) 55%, var(--surface)); }
+html #studio-app .overview-session-card[data-session-pinned="true"]:hover { --row-bg: var(--hover); }
+html #studio-app .overview-session-card[data-session-pinned="true"][data-session-signal="needs-you"] { --row-bg: color-mix(in srgb, var(--orange) 7%, var(--surface)); }
+html[data-theme="dark"] #studio-app .overview-session-card[data-session-pinned="true"] { --row-bg: color-mix(in srgb, #ffffff 3%, var(--surface)); }
 html #studio-app .studio-session-grip { display: none; flex: none; color: var(--quiet); font-size: 12px; touch-action: none; }
 
 html #studio-app .studio-row-detail { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 1px; }
@@ -593,7 +713,12 @@ html #studio-app :is(.studio-row-menu, .overview-session-more-menu) {
   background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop);
   display: grid; gap: 1px;
 }
-html #studio-app .studio-row-menu[popover] { position: fixed; inset: auto; width: max-content; display: none; transform-origin: right top; }
+/* WebKit can stretch a top-layer grid to the viewport unless its height is intrinsic. */
+html #studio-app .studio-row-menu[popover] {
+  position: fixed; inset: auto; width: max-content; height: max-content;
+  max-height: calc(100vh - 16px); overflow-y: auto; align-content: start;
+  display: none; transform-origin: right top;
+}
 html #studio-app .studio-row-menu[popover]:popover-open { display: grid; animation: at-pop 150ms var(--ease-out); }
 html #studio-app .overview-session-more-menu { position: fixed; z-index: 50; }
 html #studio-app .overview-session-more:not([open]) > .overview-session-more-menu { display: none; }
@@ -775,7 +900,14 @@ html #studio-app .studio-project-scrim {
   position: fixed; inset: var(--topbar-h) 0 0; z-index: 51; width: 100%; border: 0; padding: 0;
   background: var(--scrim); backdrop-filter: none; cursor: default; animation: at-fade var(--t-base) ease;
 }
-html #studio-app.studio-project-pointer-active .studio-project-scrim { pointer-events: none; }
+html #studio-app.studio-project-pointer-active .studio-project-scrim { display: none; }
+html #studio-app.studio-project-pointer-active .studio-project-tray { animation: none; }
+@media (prefers-reduced-motion: no-preference) {
+  html #studio-app.studio-project-pointer-active .studio-project-tray[hidden] {
+    pointer-events: none; opacity: 0; transform: translateY(-5px);
+    transition: display 100ms allow-discrete, opacity 100ms ease-out, transform 100ms ease-out;
+  }
+}
 html #studio-app .studio-project-shelf { --shelf-proximity: 0; position: relative; margin: 8px 0 0; background: transparent; border: 0; isolation: auto; }
 html #studio-app .studio-project-shelf::after {
   content: ""; position: absolute; inset: 0 -6px 2px; z-index: -1; pointer-events: none; border-radius: 10px;
@@ -854,7 +986,7 @@ html #studio-app .studio-carry-card {
   opacity: calc(1 - var(--folder-progress, 0)); transform: scale(calc(1 - var(--folder-progress, 0) * .04)); transform-origin: 0 0;
   mask-image: linear-gradient(to bottom, #000 75%, transparent);
 }
-html #studio-app .studio-carry-card > .project-cluster { position: relative; margin: 0; box-shadow: none; transform: none; animation: none; opacity: 1; }
+html #studio-app .studio-carry-card > .project-cluster { position: relative; display: flex; flex-direction: column; padding: 0; border: 0; margin: 0; box-shadow: none; transform: none; animation: none; opacity: 1; }
 html #studio-app .studio-carry-card > span { display: block; padding: 16px; font-size: 13px; font-weight: 600; }
 html #studio-app .studio-carry-folder {
   position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; width: var(--carry-folder-width); height: 34px; padding: 0 12px;
@@ -873,6 +1005,9 @@ html #studio-app dialog.studio-sheet[open] { display: flex; flex-direction: colu
 html #studio-app dialog.studio-sheet::backdrop { background: var(--scrim); animation: at-fade var(--t-base) ease; }
 @keyframes at-sheet { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
 html #studio-app dialog.studio-sheet-compact { height: auto; max-height: calc(100dvh - 32px); overflow-y: auto; }
+/* The Hidden list sizes to its rows, up to the usual maximum. */
+html #studio-app dialog.studio-sheet:has(.studio-hidden-list) { height: auto; bottom: auto; right: auto; max-height: min(640px, calc(100dvh - 32px)); }
+html #studio-app dialog.studio-sheet .studio-hidden-list { flex: 0 1 auto; }
 html #studio-app .studio-sheet-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 16px 14px 10px 18px; border: 0; }
 html #studio-app .studio-sheet-heading h2 { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 600; letter-spacing: -.015em; }
 html #studio-app .studio-sheet-heading p { margin: 3px 0 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -887,7 +1022,7 @@ html #studio-app .studio-session-filters button:hover { color: var(--ink); }
 html #studio-app .studio-session-filters button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 html #studio-app .studio-session-sort { height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 500 12px var(--font-ui); cursor: pointer; }
 html #studio-app .studio-session-sort:hover { background: var(--hover); color: var(--ink); }
-html #studio-app .studio-sheet .studio-sheet-list { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 6px 8px 12px; }
+html #studio-app .studio-sheet .studio-sheet-list { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 6px 8px 12px; border-top: 1px solid var(--line); }
 html #studio-app .studio-sheet .overview-session-card { padding: 9px 8px; }
 html #studio-app .studio-sheet .overview-session-card[data-can-drag="true"] .studio-session-grip { display: inline-block; opacity: 0; transition: opacity var(--t-fast) ease; }
 html #studio-app .studio-sheet .overview-session-card[data-can-drag="true"]:hover .studio-session-grip { opacity: 1; }
@@ -902,6 +1037,33 @@ html #studio-app :is(.studio-remove-project, .studio-primary):active { transform
 html #studio-app .studio-remove-project { background: transparent; color: var(--red); }
 html #studio-app .studio-remove-project:hover { background: color-mix(in srgb, var(--red) 9%, transparent); }
 html #studio-app .studio-primary { background: var(--ink); color: var(--surface); }
+
+/* Hidden list (project sheet) */
+html #studio-app .studio-hidden-list { gap: 2px; }
+html #studio-app .studio-hidden-row {
+  flex: none; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px;
+  padding: 9px 8px 9px 10px; border-radius: var(--radius-row); transition: background-color var(--t-fast) ease;
+}
+html #studio-app .studio-hidden-row:hover { background: var(--hover); }
+html #studio-app .studio-hidden-row > .session-status-mark { align-self: start; margin-top: 1px; }
+html #studio-app .studio-hidden-copy { min-width: 0; }
+html #studio-app .studio-hidden-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+html #studio-app .studio-hidden-title strong { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html #studio-app .studio-hidden-title time { flex: none; font-size: 11px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+html #studio-app .studio-hidden-detail { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 1px; font-size: 12px; line-height: 17px; color: var(--muted); }
+html #studio-app .studio-hidden-detail > span { flex: none; color: var(--signal); font-weight: 550; }
+html #studio-app .studio-hidden-detail > span::after { content: "·"; margin-left: 6px; color: var(--quiet); font-weight: 400; }
+html #studio-app .studio-hidden-detail > small { min-width: 0; font-size: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html #studio-app .studio-hidden-actions { display: flex; align-items: center; gap: 2px; }
+html #studio-app .studio-show-button {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; border: 0; border-radius: 7px;
+  background: var(--blue-soft); color: var(--blue-strong); font: 550 12px var(--font-ui); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--t-fast) ease, transform var(--t-fast) var(--ease-out);
+}
+html #studio-app .studio-show-button:hover { background: color-mix(in srgb, var(--blue) 18%, var(--surface)); }
+html #studio-app .studio-show-button:active { transform: scale(.96); }
+html #studio-app .studio-show-button .task-action-svg { width: 14px; height: 14px; }
+html #studio-app .studio-sheet-empty br + * { display: none; }
 
 /* ---------- Find project (command palette) ----------------------------- */
 html #studio-app .studio-project-find {
@@ -994,6 +1156,9 @@ html #studio-app .studio-loading-bars span {
 @media (hover: none), (any-pointer: coarse) {
   html #studio-app :is(.studio-row-actions, .overview-project-actions, .studio-rail-open, .studio-project-grip) { opacity: 1; transform: none; pointer-events: auto; }
   html #studio-app .studio-row-actions { position: static; grid-column: 3; grid-row: 1 / span 2; align-self: center; background: none; padding: 0; }
+  html #studio-app .project-cluster > header { grid-template-columns: minmax(0, 1fr) auto; }
+  html #studio-app .project-cluster > header small { display: none; }
+  html #studio-app .overview-project-actions { position: static; translate: none; background: none; padding: 0; }
   html #studio-app .overview-session-card[data-row="card"] .studio-row-age { display: none; }
   html #studio-app .overview-session-card[data-can-drag="true"] .studio-session-grip { display: inline-block; }
 }

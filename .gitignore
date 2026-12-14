@@ -49,3 +49,11 @@ next-env.d.ts
 
 # Machine-specific macOS launcher source
 /scripts/launcher/AgentTempo.applescript
+
+# Generated macOS and Rust build outputs
+**/node_modules/
+*.tsbuildinfo
+/migration/rust/target/
+*.app/
+
+/macos/output/

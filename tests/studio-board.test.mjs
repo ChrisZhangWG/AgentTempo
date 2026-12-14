@@ -74,3 +74,12 @@ test('a manual drop moves exactly one session and preserves hidden rows and all 
   assert.equal(reorderSessionIds(order,'missing','a','after'),order);
   assert.deepEqual(order,['hidden','a','b','c','other']);
 });
+
+test('a stored project can enter between cards or after the entire board from any column', () => {
+  assert.equal(projectDropTarget(cards, 'stored', 300, 100).index, 1);
+  for (const x of [20, 390, 740]) {
+    assert.equal(projectDropTarget(cards, 'stored', x, 600).index, cards.length);
+    assert.equal(projectDropTarget(cards, 'a', x, 600).index, cards.length - 1);
+  }
+  assert.equal(projectDropTarget([cards[0]], 'a', 20, 600), null);
+});

@@ -77,6 +77,13 @@ export function beginSessionDrag(options: Options) {
   const hiddenRows = new Set<HTMLElement>();
   let tilt = REST_TILT, velocity = 0, lastMove = { x: start.x, t: performance.now() };
   let frame = 0;
+  let peeked: HTMLElement | null = null;
+  const peek = (card: HTMLElement | null) => {
+    if (card === peeked) return;
+    peeked?.dispatchEvent(new CustomEvent("studio:peek", { detail: false, bubbles: true }));
+    peeked = card;
+    card?.dispatchEvent(new CustomEvent("studio:peek", { detail: true, bubbles: true }));
+  };
 
   const lockBoard = (on: boolean) => {
     const grid = document.getElementById("overview-focus-projects");
@@ -169,6 +176,8 @@ export function beginSessionDrag(options: Options) {
     }
     // A sheet only accepts its own list; the board does not see through a modal.
     if (scope && list && !scope.contains(list)) list = null;
+    // A stacked card fans out while a session is carried over it.
+    peek(list?.closest<HTMLElement>('.project-cluster[data-stacked="true"]') ?? null);
     if (!list) {
       // Outside every list: a moved row shows its slot back home, a copy shows none.
       if (mode === "move" && origin) moveSlot(origin.list, origin.index);
@@ -254,6 +263,7 @@ export function beginSessionDrag(options: Options) {
 
   const teardown = () => {
     state = "done";
+    peek(null);
     cancelAnimationFrame(frame);
     slot?.remove();
     hiddenRows.forEach((item) => delete item.dataset.dragSource);
