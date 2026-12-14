@@ -10,11 +10,12 @@ import { useLayoutEffect, type RefObject } from "react";
  * fills columns in reading order, so the saved card order is preserved.
  *
  * Motion
- * - Whenever a relayout moves a card, it glides from where it was (FLIP),
- *   continuing from its current on-screen position if it was already moving.
- * - While a session is being dragged (`data-masonry-lock="on"`), every card
- *   keeps its column and only restacks vertically. A card growing to make
- *   room therefore never reshuffles the whole board under the pointer.
+ * - Columns are sticky. When a card changes height (a chat hidden, a drop
+ *   slot opening) only the cards below it in the same column move, with no
+ *   extra animation; neighbours to the left and right stay still.
+ * - Cards are re-placed in reading order, gliding (FLIP), only when the
+ *   order or the number of columns changes, and never while a drag is
+ *   in progress (`data-masonry-lock="on"`).
  *
  * Until this runs (or if it cannot), the grid falls back to ordinary rows.
  */
@@ -24,74 +25,85 @@ export function useBoardMasonry(root: RefObject<HTMLElement | null>, selector: s
     if (!grid || typeof ResizeObserver === "undefined") return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
-    let lockedColumns: Map<HTMLElement, number> | null = null;
+    // Columns are sticky: a card keeps its column until the ORDER or the
+    // column count changes. A card growing or shrinking (hiding a chat,
+    // a drop slot opening) only restacks its own column, with no animation,
+    // so cards to the left and right never move.
+    let columnsOf: Map<HTMLElement, number> | null = null;
+    let columnCount = 0;
+    let needsReflow = true;
 
     const slotsOf = () => Array.from(grid.querySelectorAll<HTMLElement>(":scope > .studio-project-slot"));
-    const layoutPosition = (slot: HTMLElement) => ({ left: slot.offsetLeft, top: slot.offsetTop });
 
     const layout = () => {
       frame = 0;
       const style = getComputedStyle(grid);
       const unit = parseFloat(style.getPropertyValue("--masonry-unit")) || 4;
       const gap = parseFloat(style.getPropertyValue("--masonry-gap")) || 14;
-      const locked = grid.dataset.masonryLock === "on";
+      const minWidth = parseFloat(style.getPropertyValue("--masonry-min-width")) || 300;
+      const nextColumnCount = Math.max(1, Math.floor((grid.clientWidth + gap) / (minWidth + gap)));
       const slots = slotsOf();
-      const gridRect = grid.getBoundingClientRect();
-      const visualBefore = new Map(slots.map((slot) => [slot, slot.getBoundingClientRect()]));
       const spanOf = (slot: HTMLElement) => {
         const card = slot.firstElementChild as HTMLElement | null;
-        return Math.max(1, Math.ceil(((card?.getBoundingClientRect().height ?? 0) + gap) / unit));
+        // A stacked card fanned out on hover floats; it keeps its resting footprint.
+        const height = card?.dataset.restHeight ? parseFloat(card.dataset.restHeight) : card?.getBoundingClientRect().height ?? 0;
+        return Math.max(1, Math.ceil((height + gap) / unit));
       };
+      if (nextColumnCount !== columnCount || !columnsOf || slots.some((slot) => !columnsOf!.has(slot))) needsReflow = true;
+      // While a drag is in progress the arrangement never reflows under the pointer.
+      const locked = grid.dataset.masonryLock === "on" && columnsOf && slots.every((slot) => columnsOf!.has(slot));
 
-      if (locked) {
-        if (!lockedColumns) {
-          const columns = style.gridTemplateColumns.split(" ").map(parseFloat);
-          const width = (columns[0] || 1) + gap;
-          lockedColumns = new Map(slots.map((slot) => [slot, Math.round(slot.offsetLeft / width)]));
-        }
-        const stacks = new Map<number, HTMLElement[]>();
+      if (needsReflow && !locked) {
+        needsReflow = false;
+        columnCount = nextColumnCount;
+        const gridRect = grid.getBoundingClientRect();
+        const visualBefore = new Map(slots.map((slot) => [slot, slot.getBoundingClientRect()]));
+        // Reading-order placement for the new order, then remember each card's column.
         for (const slot of slots) {
-          const column = lockedColumns.get(slot) ?? 0;
-          stacks.set(column, [...(stacks.get(column) ?? []), slot]);
+          slot.style.removeProperty("grid-column");
+          slot.style.removeProperty("grid-row-start");
         }
-        for (const [column, stack] of stacks) {
-          stack.sort((a, b) => a.offsetTop - b.offsetTop);
-          let row = 1;
-          for (const slot of stack) {
-            const span = spanOf(slot);
-            slot.style.gridColumn = `${column + 1}`;
-            slot.style.gridRowStart = `${row}`;
-            slot.style.gridRowEnd = `span ${span}`;
-            row += span;
-          }
-        }
-      } else {
-        if (lockedColumns) {
-          for (const slot of slots) { slot.style.removeProperty("grid-column"); slot.style.removeProperty("grid-row-start"); }
-          lockedColumns = null;
-        }
+        // Read the explicit track width after removing the old column assignments.
+        // Otherwise a narrower viewport still reports the obsolete implicit columns.
+        const trackWidth = parseFloat(getComputedStyle(grid).gridTemplateColumns) || 1;
         for (const slot of slots) {
-          const span = `span ${spanOf(slot)}`;
-          if (slot.style.gridRowEnd !== span) slot.style.gridRowEnd = span;
+          slot.style.gridRowEnd = `span ${spanOf(slot)}`;
+        }
+        const width = trackWidth + gap;
+        columnsOf = new Map(slots.map((slot) => [slot, Math.round(slot.offsetLeft / width)]));
+        grid.dataset.masonry = "on";
+        // Only a real reorder glides; this branch runs for those (and first paint).
+        if (!reduced) for (const slot of slots) {
+          if (slot.querySelector('[data-pointer-dragging]')) continue;
+          const before = visualBefore.get(slot)!;
+          const dx = before.left - (gridRect.left + grid.clientLeft + slot.offsetLeft);
+          const dy = before.top - (gridRect.top + grid.clientTop + slot.offsetTop);
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+          slot.getAnimations().forEach((animation) => animation.cancel());
+          slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
+            { duration: 260, easing: "cubic-bezier(.65,0,.35,1)" });
+        }
+      }
+
+      // Restack each column in place: no column changes, no animation.
+      const stacks = new Map<number, HTMLElement[]>();
+      for (const slot of slots) {
+        const column = columnsOf!.get(slot) ?? 0;
+        stacks.set(column, [...(stacks.get(column) ?? []), slot]);
+      }
+      for (const [column, stack] of stacks) {
+        stack.sort((a, b) => slots.indexOf(a) - slots.indexOf(b));
+        let row = 1;
+        for (const slot of stack) {
+          const span = spanOf(slot);
+          const col = `${column + 1}`, start = `${row}`, end = `span ${span}`;
+          if (slot.style.gridColumnStart !== col) slot.style.gridColumn = col;
+          if (slot.style.gridRowStart !== start) slot.style.gridRowStart = start;
+          if (slot.style.gridRowEnd !== end) slot.style.gridRowEnd = end;
+          row += span;
         }
       }
       grid.dataset.masonry = "on";
-
-      if (reduced) return;
-      for (const slot of slots) {
-        // Skip the card being carried; the pointer owns its motion.
-        if (slot.querySelector('[data-pointer-dragging="true"]')) continue;
-        const before = visualBefore.get(slot)!;
-        const next = layoutPosition(slot);
-        const dx = before.left - (gridRect.left + grid.clientLeft + next.left);
-        const dy = before.top - (gridRect.top + grid.clientTop + next.top);
-        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-        slot.getAnimations().forEach((animation) => animation.cancel());
-        // While locked, heights change every frame; follow them directly instead of easing.
-        if (locked && Math.abs(dx) < 0.5) continue;
-        slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
-          { duration: 260, easing: "cubic-bezier(.65,0,.35,1)" });
-      }
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(layout); };
     const resize = new ResizeObserver(schedule);
@@ -102,7 +114,7 @@ export function useBoardMasonry(root: RefObject<HTMLElement | null>, selector: s
       schedule();
     };
     const mutations = new MutationObserver((records) => {
-      if (records.some((record) => record.type === "childList")) observeCards(); else schedule();
+      if (records.some((record) => record.type === "childList")) { needsReflow = true; observeCards(); } else schedule();
     });
     mutations.observe(grid, { childList: true, attributes: true, attributeFilter: ["data-masonry-lock"] });
     observeCards();

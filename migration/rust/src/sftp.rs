@@ -1,0 +1,293 @@
+// Minimal read-only SFTP v3 client. Session tails stay in memory. Neither a
+// program nor a database is installed or written on the SSH machine.
+use crate::index::Result;
+use serde_json::{json, Value as V};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    process::{ChildStdin, ChildStdout},
+    sync::{LazyLock, Mutex},
+};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+fn u32be(b: &[u8]) -> Result<u32> {
+    Ok(u32::from_be_bytes(
+        b.get(..4).ok_or("Short packet")?.try_into()?,
+    ))
+}
+fn string(b: &[u8]) -> Vec<u8> {
+    [(b.len() as u32).to_be_bytes().as_slice(), b].concat()
+}
+fn value(b: &[u8]) -> Result<&[u8]> {
+    b.get(4..4 + u32be(b)? as usize)
+        .ok_or_else(|| "Bad field".into())
+}
+struct Wire {
+    input: ChildStdin,
+    output: ChildStdout,
+    id: u32,
+}
+type State = (u64, u32, V);
+static LAST: LazyLock<Mutex<HashMap<(String, String), State>>> = LazyLock::new(Default::default);
+impl Wire {
+    fn request(&mut self, code: u8, data: &[u8]) -> Result<u32> {
+        self.id += 1;
+        self.input.write_all(&string(
+            &[&[code][..], &self.id.to_be_bytes(), data].concat(),
+        ))?;
+        Ok(self.id)
+    }
+    fn read(&mut self) -> Result<(u32, u8, Vec<u8>)> {
+        let mut n = [0; 4];
+        self.output.read_exact(&mut n)?;
+        let len = u32be(&n)? as usize;
+        if !(5..=262144).contains(&len) {
+            return Err("Bad packet".into());
+        }
+        let mut b = vec![0; len];
+        self.output.read_exact(&mut b)?;
+        Ok((u32be(&b[1..])?, b[0], b.split_off(5)))
+    }
+    fn call(&mut self, code: u8, data: &[u8], expected: u8) -> Result<Option<Vec<u8>>> {
+        let id = self.request(code, data)?;
+        let (got, ty, res) = self.read()?;
+        if got != id {
+            return Err("Wrong response".into());
+        }
+        if ty == 101 && u32be(&res)? == 2 {
+            return Ok(None);
+        }
+        if ty != expected || ty == 101 && u32be(&res)? != 0 {
+            return Err("SFTP unavailable".into());
+        }
+        Ok(Some(res))
+    }
+    fn stat(&mut self, path: &str) -> Result<Option<(u64, u32)>> {
+        let Some(a) = self.call(7, &string(path.as_bytes()), 105)? else {
+            return Ok(None);
+        };
+        let flags = u32be(&a)?;
+        if flags & 9 != 9 {
+            return Err("Incomplete stat".into());
+        }
+        let mut at = 12;
+        if flags & 2 != 0 {
+            at += 8
+        }
+        if flags & 4 != 0 {
+            if u32be(a.get(at..).ok_or("Invalid mode")?)? & 0o170000 != 0o100000 {
+                return Err("Expected regular file".into());
+            }
+            at += 4
+        }
+        Ok(Some((
+            u64::from_be_bytes(a.get(4..12).ok_or("Missing size")?.try_into()?),
+            u32be(a.get(at + 4..).ok_or("Missing time")?)?,
+        )))
+    }
+    fn bytes(&mut self, path: &str, offset: u64, n: usize) -> Result<Vec<u8>> {
+        if n > 32 * 1024 * 1024 {
+            return Err("Oversized metadata".into());
+        }
+        let open = [
+            string(path.as_bytes()),
+            1u32.to_be_bytes().to_vec(),
+            vec![0; 4],
+        ]
+        .concat();
+        let h = self.call(3, &open, 102)?.ok_or("File disappeared")?;
+        let mut out = vec![0; n];
+        for start in (0..n).step_by(524288) {
+            let mut pending = HashMap::new();
+            for i in (start..(start + 524288).min(n)).step_by(32768) {
+                let len = (n - i).min(32768);
+                let id = self.request(
+                    5,
+                    &[
+                        h.as_slice(),
+                        &(offset + i as u64).to_be_bytes(),
+                        &(len as u32).to_be_bytes(),
+                    ]
+                    .concat(),
+                )?;
+                pending.insert(id, (i, len));
+            }
+            while !pending.is_empty() {
+                let (id, ty, b) = self.read()?;
+                let (i, len) = pending.remove(&id).ok_or("Unrequested read")?;
+                if ty != 103 || value(&b)?.len() != len {
+                    return Err("Partial SFTP read".into());
+                }
+                out[i..i + len].copy_from_slice(value(&b)?);
+            }
+        }
+        self.call(4, &h, 101)?;
+        Ok(out)
+    }
+}
+fn lifecycle(b: &[u8], partial: bool) -> V {
+    let mut events = vec![];
+    for l in b.split(|c| *c == 10).skip(usize::from(partial)) {
+        let Ok(v) = serde_json::from_slice::<V>(l) else {
+            continue;
+        };
+        let p = &v["payload"];
+        let kind = match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("event_msg"), Some(k @ ("task_started" | "task_complete"))) => k,
+            (Some("response_item"), Some("message")) if p["role"] == "user" => "user",
+            _ => continue,
+        };
+        if let Ok(t) = OffsetDateTime::parse(v["timestamp"].as_str().unwrap_or(""), &Rfc3339) {
+            events.push(json!({"type":kind,"at":(t.unix_timestamp_nanos()/1000000) as i64}))
+        }
+    }
+    V::Array(events)
+}
+fn rows(db: &rusqlite::Connection) -> Result<Vec<V>> {
+    db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;")?;
+    let mut stmt=db.prepare("SELECT id,name,title,preview,cwd,project_id,source,recency_at,rollout_path,attached_thread_parent_id FROM threads WHERE archived=0 ORDER BY recency_at DESC LIMIT 5000")?;
+    let mut rows = vec![];
+    let mut q = stmt.query([])?;
+    while let Some(row) = q.next()? {
+        let mut v = json!({});
+        for (i, k) in [
+            "id",
+            "name",
+            "title",
+            "preview",
+            "cwd",
+            "project_id",
+            "source",
+            "recency_at",
+            "rollout_path",
+            "attached_thread_parent_id",
+        ]
+        .iter()
+        .enumerate()
+        {
+            v[*k] = if i == 7 {
+                json!(row.get::<_, Option<i64>>(i)?)
+            } else {
+                json!(row.get::<_, Option<String>>(i)?)
+            };
+        }
+        rows.push(v)
+    }
+    Ok(rows)
+}
+fn metadata(mut data: Vec<u8>, wal: Vec<u8>) -> Result<Vec<V>> {
+    use rusqlite::Connection;
+    if data.len() < 100 || !data.starts_with(b"SQLite format 3\0") {
+        return Err("Not a database".into());
+    }
+    if wal.is_empty() {
+        data[18] = 1;
+        data[19] = 1;
+        let mut db = Connection::open_in_memory()?;
+        db.deserialize_read_exact("main", data.as_slice(), data.len(), true)?;
+        return rows(&db);
+    }
+    // Let SQLite validate WAL checksums and commit boundaries on a private copy.
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "at-db-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&path)?;
+    let tmp = Temp(path);
+    fs::write(tmp.0.join("data"), data)?;
+    fs::write(tmp.0.join("data-wal"), wal)?;
+    let db = Connection::open(tmp.0.join("data"))?;
+    rows(&db)
+}
+pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
+    let mut w = Wire {
+        input,
+        output,
+        id: 2,
+    };
+    w.call(1, &[], 2)?;
+    let db = ".codex/state_5.sqlite";
+    let wal = ".codex/state_5.sqlite-wal";
+    let before = w.stat(db)?.ok_or("No database")?;
+    let tail = w.stat(wal)?;
+    let data = w.bytes(db, 0, before.0 as usize)?;
+    let journal = match tail {
+        Some((n, _)) if n > 0 => w.bytes(wal, 0, n as usize)?,
+        _ => vec![],
+    };
+    if w.stat(db)? != Some(before) || w.stat(wal)? != tail {
+        return Err("Remote snapshot changed".into());
+    }
+    let mut all = metadata(data, journal)?;
+    let mut cache = HashMap::new();
+    for row in &mut all {
+        let path = row
+            .as_object_mut()
+            .unwrap()
+            .remove("rollout_path")
+            .unwrap_or_default();
+        row["events"] = json!([]);
+        let norm = path.as_str().unwrap_or("").replace('\\', "/");
+        let Some((_, rel)) = norm.rsplit_once("/.codex/sessions/") else {
+            continue;
+        };
+        if rel
+            .split('/')
+            .any(|s| s == ".." || s == "." || s.is_empty() || s.contains(':'))
+            || !rel.ends_with(".jsonl")
+        {
+            continue;
+        }
+        let p = format!(".codex/sessions/{rel}");
+        let Some((n, t)) = w.stat(&p)? else { continue };
+        let key = (host.to_owned(), p.clone());
+        let hit = LAST
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|(size, ts, _)| *size == n && *ts == t)
+            .map(|x| x.2.clone());
+        let events = if let Some(v) = hit {
+            v
+        } else {
+            let start = n.saturating_sub(524288);
+            lifecycle(&w.bytes(&p, start, (n - start) as usize)?, start > 0)
+        };
+        row["events"] = events.clone();
+        row["mtimeMs"] = json!(t as u64 * 1000);
+        cache.insert(key, (n, t, events));
+    }
+    let mut old = LAST.lock().unwrap();
+    old.retain(|(h, _), _| h != host);
+    old.extend(cache);
+    Ok(V::Array(all))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn active_wal() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("at-wal-test-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let db = rusqlite::Connection::open(dir.join("data"))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE threads(id,name,title,preview,cwd,project_id,source,recency_at,rollout_path,attached_thread_parent_id,archived); INSERT INTO threads(id,archived) VALUES ('abc',0);")?;
+        let snapshot = metadata(
+            std::fs::read(dir.join("data"))?,
+            std::fs::read(dir.join("data-wal"))?,
+        );
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        assert_eq!(snapshot?[0]["id"], "abc");
+        Ok(())
+    }
+}

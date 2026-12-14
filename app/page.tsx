@@ -16,11 +16,11 @@ import { useBoardMasonry } from "./components/use-board-masonry";
 import { beginSessionDrag, type SessionDropTarget } from "./components/session-drag";
 import { StudioSheet, type SheetAnchor } from "./components/studio-sheet";
 import { pinnedSessionsFirst, sessionsByLatestMessage, sessionsInSavedOrder, reorderSessionIds, restoreItemPosition, shelfProjectsInOrder } from "./lib/studio-board";
-import { AgentTempoCoreClient, CoreStateWriter, SessionCreationNeedsNewRequest, hasSameCoreContent, type CoreState } from "./lib/agenttempo-core-client";
+import { AgentTempoCoreClient, CoreStateWriter, SessionCreationNeedsNewRequest, hasSameCoreContent, sameJSON, type CoreState } from "./lib/agenttempo-core-client";
 import { reconcileCodexProjects } from "./lib/codex-project-sync";
 import { sessionPromotionProject } from "./lib/session-project-routing";
 import { installCodexNavigation, openCodexUrl } from "./lib/codex-navigation";
-import { appendActivatedProjects, hasActivityAfterBaseline, hasFreshTurn, hasNewTimestampedCompletion, isSessionAutoPromotionAllowed } from "./lib/session-auto-promotion";
+import { appendActivatedProjects, hasActivityAfterBaseline, hasFreshTurn, isSessionAutoPromotionAllowed } from "./lib/session-auto-promotion";
 import { collectLegacyLocalState, coreToPageSlices, hasLegacyLocalState, pageSlicesToCore, reconcileSessionOrderByWorkstream } from "./lib/legacy-local-state";
 
 type Status = "focus" | "attention" | "running";
@@ -69,6 +69,17 @@ type LiveCodexThread = {
   latestTaskCompletedAt?: number;
   evidence?: string[];
 };
+
+// Resolve metadata titles before discarding adapter-only fields such as the
+// full first-message preview, rollout path and raw runtime status.
+function boardThread(thread: LiveCodexThread): LiveCodexThread {
+  const { id, hostId, remoteOffline, projectId, cwd, state, reason, waitingKind, recencyAt,
+    nativeActivityAt, currentTask, latestUserMessageAt, latestMessageAt, latestTaskStartedAt,
+    latestTaskCompletedAt, pendingCatalogSession, evidence } = thread;
+  return { id, name: sessionDisplayTitle(thread), hostId, remoteOffline, projectId, cwd,
+    state, reason, waitingKind, recencyAt, nativeActivityAt, currentTask, latestUserMessageAt,
+    latestMessageAt, latestTaskStartedAt, latestTaskCompletedAt, pendingCatalogSession, evidence };
+}
 
 type ContentSearchResult = {
   id: string;
@@ -135,6 +146,8 @@ const OVERVIEW_SESSION_RAIL_HIDDEN_KEY = "hwm.overview-session-rail-hidden.v1";
 const COMPLETION_CURSORS_KEY = "hwm.completion-cursors.v1";
 const COMPLETION_CURSOR_CLEANUP_KEY = "hwm.completion-cursor-cleanup.v1";
 const DEFAULT_DOCUMENT_TITLE = "AgentTempo — Workstreams and Agent Status";
+const BOARD_HIDDEN_AT_KEY = "agenttempo.board-hidden-at.v1";
+const STACKED_PROJECTS_KEY = "agenttempo.stacked-projects.v1";
 
 function belongsToProjectRoot(thread: LiveCodexThread, projectRoot: string | null) {
   if (!projectRoot) return false;
@@ -177,6 +190,15 @@ function HideFromBoardIcon() {
   return <svg className="task-action-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12s3-5.5 8.5-5.5c1.3 0 2.5.3 3.5.8M20.5 12s-1 1.9-3 3.4M9.6 17.1c.7.25 1.5.4 2.4.4 5.5 0 8.5-5.5 8.5-5.5" /><path d="M4 20 20 4" /></svg>;
 }
 
+/** Two-letter monogram for a project tile: "Orbit Store" → "OS", "atlas-api" → "AA". */
+function projectInitials(title: string) {
+  const words = title.trim().split(/[\s_\-./]+/).filter(Boolean);
+  // CJK titles read better as a single character.
+  if (/^\p{Script=Han}|^\p{Script=Hiragana}|^\p{Script=Katakana}|^\p{Script=Hangul}/u.test(words[0] ?? "")) return words[0][0];
+  const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2);
+  return letters.toLocaleUpperCase();
+}
+
 /** Compact, glanceable age of the latest activity: "now", "4m", "3h", "2d". */
 function relativeAge(thread: { latestMessageAt?: number; nativeActivityAt?: number; recencyAt?: number }, now: number) {
   const at = thread.latestMessageAt || thread.nativeActivityAt || (thread.recencyAt ?? 0) * 1000;
@@ -188,6 +210,16 @@ function relativeAge(thread: { latestMessageAt?: number; nativeActivityAt?: numb
   if (hours < 24) return `${hours}h`;
   const days = Math.round(hours / 24);
   return days < 30 ? `${days}d` : new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+function StackIcon({ stacked }: { stacked: boolean }) {
+  return stacked
+    ? <svg className="task-action-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="5" rx="1.5" /><rect x="4" y="10.5" width="16" height="5" rx="1.5" /><rect x="4" y="17" width="16" height="3.5" rx="1.5" /></svg>
+    : <svg className="task-action-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="7" rx="2" /><path d="M6.5 8h11M9 5h6" /></svg>;
+}
+
+function ShowOnBoardIcon() {
+  return <svg className="task-action-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12s3-5.5 8.5-5.5 8.5 5.5 8.5 5.5-3 5.5-8.5 5.5S3.5 12 3.5 12Z" /><circle cx="12" cy="12" r="2.5" /></svg>;
 }
 
 function EditIcon() {
@@ -269,7 +301,70 @@ export default function Home() {
   // meaning is "not shown on the board": the session keeps its Project
   // membership and behaves normally in search, the Sessions rail and the sheet.
   const [archivedThreads, setArchivedThreads] = useState<Record<string, true>>({});
+  // When each session was hidden, so the Hidden list can show newest first.
+  // Kept in this browser only: the shared Core schema stays unchanged.
+  const [boardHiddenAt, setBoardHiddenAt] = useState<Record<string, number>>(() => {
+    if (typeof window === "undefined") return {};
+    try { return JSON.parse(window.localStorage.getItem(BOARD_HIDDEN_AT_KEY) ?? "{}") as Record<string, number>; } catch { return {}; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem(BOARD_HIDDEN_AT_KEY, JSON.stringify(boardHiddenAt)); } catch { /* storage unavailable */ }
+  }, [boardHiddenAt]);
+  // Cards the user chose to stack to save space. Remembered on this computer only.
+  const [stackedProjects, setStackedProjects] = useState<Record<string, true>>(() => {
+    if (typeof window === "undefined") return {};
+    try { return JSON.parse(window.localStorage.getItem(STACKED_PROJECTS_KEY) ?? "{}") as Record<string, true>; } catch { return {}; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem(STACKED_PROJECTS_KEY, JSON.stringify(stackedProjects)); } catch { /* storage unavailable */ }
+  }, [stackedProjects]);
+  function toggleProjectStacked(workstreamId: string) {
+    setStackedProjects((items) => {
+      const next = { ...items };
+      if (next[workstreamId]) delete next[workstreamId]; else next[workstreamId] = true;
+      return next;
+    });
+  }
+  /**
+   * A stacked card fans out on hover, floating over the cards below so the
+   * board never shifts. Pure DOM state: no re-render, nothing persisted.
+   */
+  const peekTimers = useRef(new Map<HTMLElement, number>());
+  function peekStackedCard(card: HTMLElement, open: boolean, immediate = false) {
+    window.clearTimeout(peekTimers.current.get(card));
+    const slot = card.closest<HTMLElement>(".studio-project-slot");
+    const run = () => {
+      if (open) {
+        if (card.dataset.peek === "true") return;
+        if (!card.dataset.peek) card.dataset.restHeight = String(card.getBoundingClientRect().height);
+        card.dataset.peek = "true";
+        if (slot) slot.dataset.peeking = "true";
+        return;
+      }
+      if (card.dataset.peek !== "true") return;
+      card.dataset.peek = "closing";
+      peekTimers.current.set(card, window.setTimeout(() => {
+        delete card.dataset.peek; delete card.dataset.restHeight;
+        if (slot) delete slot.dataset.peeking;
+      }, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 340));
+    };
+    if (immediate) run(); else peekTimers.current.set(card, window.setTimeout(run, open ? 80 : 180));
+  }
+  // The drag engine asks a stacked card to fan out while a session is carried over it.
+  useEffect(() => {
+    const onPeek = (event: Event) => {
+      if (event.target instanceof HTMLElement) peekStackedCard(event.target, (event as CustomEvent<boolean>).detail, true);
+    };
+    document.addEventListener("studio:peek", onPeek);
+    return () => document.removeEventListener("studio:peek", onPeek);
+  });
+
   function setSessionBoardHidden(threadId: string, hidden: boolean, options: { notify?: boolean } = {}) {
+    setBoardHiddenAt((items) => {
+      if (hidden) return { ...items, [threadId]: Date.now() };
+      if (!(threadId in items)) return items;
+      const next = { ...items }; delete next[threadId]; return next;
+    });
     setArchivedThreads((items) => {
       if (Boolean(items[threadId]) === hidden) return items;
       const next = { ...items };
@@ -303,6 +398,7 @@ export default function Home() {
   const [storageReady, setStorageReady] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark" | "comfort" | "hkul">("light");
   const [persistenceReady, setPersistenceReady] = useState(false);
+  const [adapterRecovery, setAdapterRecovery] = useState(0);
   const [coreHydrated, setCoreHydrated] = useState(false);
   const [coreHydrationPending, setCoreHydrationPending] = useState(false);
   const [durableRefVersion, setDurableRefVersion] = useState(0);
@@ -428,11 +524,6 @@ export default function Home() {
   const [sentMessageSound, setSentMessageSound] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("default");
   const [unreadThreadIds, setUnreadThreadIds] = useState<Record<string, number>>({});
-  const [pendingReadStateMutations, setPendingReadStateMutations] = useState<Record<string, {
-    unread: boolean;
-    unreadSince?: number;
-    completedAt?: number;
-  }>>({});
   const [creatingSession, setCreatingSession] = useState<{ workstreamId: string; taskId: string | null } | null>(null);
   const creatingSessionRef = useRef(false);
   const sessionCreationRequests = useRef(new Map<string, string>());
@@ -440,12 +531,13 @@ export default function Home() {
   const [sessionLinkNotice, setSessionLinkNotice] = useState<string | null>(null);
   const [locateSessionRequest, setLocateSessionRequest] = useState<{ workstreamId: string; threadId: string; tone: "unread" | "running"; requestId: number } | null>(null);
   const refreshInFlight = useRef(false);
+  const sessionRefreshPending = useRef(false);
   const timelineComposerRef = useRef<HTMLFormElement | null>(null);
   const mainPanelRef = useRef<HTMLElement | null>(null);
   const controlCenterRef = useRef<HTMLElement | null>(null);
-  const previousThreadSignals = useRef<Record<string, { state: LiveState; latestTaskCompletedAt: number }>>({});
+  const notifiedCompletions = useRef<Record<string, number> | null>(null);
   const completionCursors = useRef<Record<string, number>>({});
-  const hasObservedThreadStates = useRef(false);
+
   const disconnectNotified = useRef(false);
   const autoRouteKnownThreadIds = useRef<Set<string>>(new Set());
   const autoRouteBaselineExists = useRef(false);
@@ -456,6 +548,7 @@ export default function Home() {
   const pendingAutoPromotionThreadIds = useRef<Set<string>>(new Set());
   const newlyDiscoveredThreadIds = useRef<Set<string>>(new Set());
   const coreStateRef = useRef<CoreState | null>(null);
+  const refreshBoardRef = useRef<(revision?: number) => void>(() => {});
   const coreHydrationTargetRef = useRef<CoreState | null>(null);
   const coreWriterRef = useRef<CoreStateWriter | null>(null);
   const coreClientRef = useRef<AgentTempoCoreClient | null>(null);
@@ -493,8 +586,19 @@ export default function Home() {
 
   // Hidden-from-board sessions are still ordinary sessions everywhere else.
   const currentLiveThreads = liveThreads;
+  const sessionsByProject = useMemo(() => {
+    const groups = new Map<string, LiveCodexThread[]>();
+    for (const thread of currentLiveThreads) {
+      threadWorkstreamIdsById.get(thread.id)?.forEach((id) => {
+        const group = groups.get(id);
+        if (group) group.push(thread);
+        else groups.set(id, [thread]);
+      });
+    }
+    return groups;
+  }, [currentLiveThreads, threadWorkstreamIdsById]);
   const displayWorkstreams = useMemo(() => workstreams.map((item) => {
-    const assigned = currentLiveThreads.filter((thread) => threadWorkstreamIdsById.get(thread.id)?.has(item.id));
+    const assigned = sessionsByProject.get(item.id) ?? [];
     if (assigned.length === 0) return { ...item, status: "focus" as const, badge: "No sessions linked", hasUnreadResult: false, unreadCount: 0, runningCount: 0 };
     const waiting = assigned.filter((thread) => thread.state === "waiting").length;
     const running = assigned.filter((thread) => thread.state === "running").length;
@@ -508,7 +612,7 @@ export default function Home() {
       unreadCount,
       runningCount: running,
     };
-  }), [currentLiveThreads, threadWorkstreamIdsById, unreadThreadIds, workstreams]);
+  }), [sessionsByProject, unreadThreadIds, workstreams]);
 
 
 
@@ -564,7 +668,7 @@ export default function Home() {
     && threadWorkstreamIdsById.get(thread.id)?.has(unlinkAllWorkstreamId)
     && !unlinkAllTargetPlacedThreadIds.has(thread.id));
   const unlinkAllReleaseCount = unlinkAllTargetThreads.filter((thread) => (threadWorkstreamIdsById.get(thread.id)?.size ?? 0) === 1).length;
-  const currentThreads = currentLiveThreads.filter((thread) => current?.id && threadWorkstreamIdsById.get(thread.id)?.has(current.id));
+  const currentThreads = (current?.id && sessionsByProject.get(current.id)) || [];
   const currentTimelineTasks = timelineTasks.filter((task) => task.workstreamId === current?.id);
   const placedCurrentThreadIds = new Set(currentTimelineTasks.flatMap((task) => task.sessionIds));
   const unplacedCurrentThreads = currentThreads.filter((thread) => !placedCurrentThreadIds.has(thread.id));
@@ -586,9 +690,13 @@ export default function Home() {
     .filter((thread) => overviewPinnedIds.has(thread.id) && !overviewAttentionIds.has(thread.id) && thread.state !== "running")
     .sort((a, b) => (b.recencyAt ?? 0) - (a.recencyAt ?? 0));
   const overviewActiveThreads = [...overviewAttentionThreads, ...overviewRunningThreads, ...overviewPinnedThreads];
+  const restoringId = overviewDraggingWorkstreamId &&
+    (overviewHiddenWorkstreamIds.includes(overviewDraggingWorkstreamId) || overviewProjectLanes[overviewDraggingWorkstreamId] === "onDeck")
+    ? overviewDraggingWorkstreamId : null;
+  const previewId = projectOrderPreview ? restoringId : null;
   const overviewProjectGroups = displayWorkstreams
     .map((workstream) => {
-      const projectThreads = linkedThreads.filter((thread) => threadWorkstreamIdsById.get(thread.id)?.has(workstream.id));
+      const projectThreads = sessionsByProject.get(workstream.id) ?? [];
       const onCard = projectThreads
         .filter((thread) => Boolean(overviewSelectedThreadIds[overviewThreadSelectionKey(workstream.id, thread.id)])
           && !overviewDismissedThreadIds[overviewThreadSelectionKey(workstream.id, thread.id)]);
@@ -608,12 +716,12 @@ export default function Home() {
             : "neutral";
       const hasSelectedSession = threads.length > 0;
       const manuallyPinned = overviewPinnedWorkstreamIds.includes(workstream.id);
-      const lane = overviewProjectLanes[workstream.id] ?? "focus";
+      const lane = workstream.id === previewId ? "focus" : overviewProjectLanes[workstream.id] ?? "focus";
       return { workstream, threads, projectThreads, attentionCount, waitingCount, unreadCount, runningCount, recentCount, visualState, hasSelectedSession, manuallyPinned, lane };
     })
     // Board membership is explicit and stable. Live Session status must never
     // make a Project appear, disappear, or change its saved membership.
-    .filter((group) => !overviewHiddenWorkstreamIds.includes(group.workstream.id))
+    .filter((group) => group.workstream.id === previewId || !overviewHiddenWorkstreamIds.includes(group.workstream.id))
     .sort((a, b) => {
       if (a.lane !== b.lane) return a.lane === "focus" ? -1 : 1;
       const savedOrder = projectOrderPreview ?? overviewProjectOrderIds;
@@ -651,7 +759,7 @@ export default function Home() {
 
   function orderedProjectSessions(workstreamId: string) {
     const stored = overviewHiddenWorkstreamIds.includes(workstreamId) || overviewProjectLanes[workstreamId] === "onDeck";
-    const ordered = stored
+    const ordered = stored && workstreamId !== previewId
       ? sessionsInSavedOrder(shelfProjectSessions(workstreamId), overviewSessionOrderByWorkstream[workstreamId] ?? [])
       : overviewProjectGroups.find((group) => group.workstream.id === workstreamId)?.threads ?? [];
     return pinnedSessionsFirst(ordered, (thread) => isSessionPinned(workstreamId, thread.id));
@@ -683,8 +791,13 @@ export default function Home() {
       }
     };
     void refresh();
-    const timer = window.setInterval(refresh, 15_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener("agenttempo-session-change", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("agenttempo-session-change", refresh);
+    };
   }, [studioCodexProjectId]);
   const catalogThreads = studioCatalog && studioCatalog.projectId === studioCodexProjectId ? studioCatalog.threads : [];
   const catalogPending = Boolean(studioCodexProjectId && studioCatalog?.projectId !== studioCodexProjectId);
@@ -711,6 +824,11 @@ export default function Home() {
   const studioAttentionCount = studioOrderedThreads.filter((thread) => thread.state === "waiting" || unreadThreadIds[thread.id]).length;
   const studioRunningCount = studioOrderedThreads.filter((thread) => thread.state === "running").length;
   const studioWaitingCount = studioOrderedThreads.filter((thread) => thread.state === "waiting").length;
+  // The sheet is the place to get hidden sessions back: hidden ones only, most recently hidden first.
+  const hiddenAtOf = (thread: LiveCodexThread) => boardHiddenAt[thread.id] ?? (thread.latestMessageAt || (thread.recencyAt ?? 0) * 1000);
+  const studioHiddenThreads = (studioGroup?.projectThreads ?? [])
+    .filter((thread) => archivedThreads[thread.id])
+    .toSorted((a, b) => hiddenAtOf(b) - hiddenAtOf(a));
   const studioFilteredThreads = studioOrderedThreads.filter((thread) =>
     studioSessionFilter === "all" || (studioSessionFilter === "unread" ? Boolean(unreadThreadIds[thread.id]) : thread.state === "running" || thread.state === "waiting"));
   const overviewBoardWorkstreamIds = new Set(overviewProjectGroups.map((group) => group.workstream.id));
@@ -754,8 +872,8 @@ export default function Home() {
       return rank[a.state] - rank[b.state] || (b.recencyAt ?? 0) - (a.recencyAt ?? 0);
     }), [liveThreads]);
   const overviewSessionRailQuery = overviewSessionRailSearch.trim().toLocaleLowerCase();
-  const overviewSessionRailThreads = sortedLiveThreads.filter((thread) => {
-    return !overviewSessionRailQuery || [
+  const overviewSessionRailThreads = !overviewSessionRailQuery ? sortedLiveThreads : sortedLiveThreads.filter((thread) => {
+    return [
       thread.id,
       thread.name,
       thread.currentTask ?? "",
@@ -1104,6 +1222,30 @@ export default function Home() {
       completionCursors.current = slices.completionCursors;
     };
 
+    // A menu move may arrive while the board is saving. Coalesce revisions
+    // and let the existing serialized writer finish its own changes first.
+    let refreshTimer: number | undefined;
+    const refreshBoard = (revision?: number) => {
+      if (cancelled || !coreHydratedRef.current) return;
+      if (revision !== undefined && revision <= (coreStateRef.current?.revision ?? -1)) return;
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(async () => {
+        const writer = coreWriterRef.current;
+        if (!writer || cancelled) return;
+        await writer.whenIdle();
+        if (cancelled || writer.hasUnsavedChanges) return;
+        if (revision !== undefined && revision <= (coreStateRef.current?.revision ?? -1)) return;
+        try {
+          const next = await client.getState();
+          if (cancelled || client.recoveredFromBackup) return;
+          if (writer.acceptRemote(next)) applyCoreState(next);
+          else if (writer.hasUnsavedChanges) refreshBoard(next.revision);
+        } catch {
+          // A reconnect sends another refresh, including the new write token.
+        }
+      }, 100);
+    };
+    refreshBoardRef.current = refreshBoard;
     void (async () => {
       try {
         const legacy = collectLegacyLocalState(window.localStorage);
@@ -1146,7 +1288,13 @@ export default function Home() {
         setSaveStatus("saved");
         coreWriterRef.current = new CoreStateWriter(
           client,
-          (saved) => { if (!cancelled) coreStateRef.current = saved; },
+          (saved) => {
+            if (cancelled) return;
+            coreStateRef.current = saved;
+            completionCursors.current = saved.attention.completionCursors;
+            setUnreadThreadIds(current => JSON.stringify(current) === JSON.stringify(saved.attention.unreadSince)
+              ? current : saved.attention.unreadSince);
+          },
           // The writer rebases this tab's pending field-level changes onto the
           // newer Core copy. Do not reset React state here or that retry would
           // erase the interaction which caused the conflict.
@@ -1169,7 +1317,7 @@ export default function Home() {
         if (!cancelled) setPersistenceReady(true);
       }
     })();
-    return () => { cancelled = true; coreWriterRef.current?.dispose(); };
+    return () => { cancelled = true; window.clearTimeout(refreshTimer); coreWriterRef.current?.dispose(); };
   }, [storageReady, coreLoadAttempt]);
 
   useEffect(() => {
@@ -1181,7 +1329,21 @@ export default function Home() {
     return () => { window.clearTimeout(timer); window.removeEventListener("online", retry); };
   }, [storageReady, saveStatus, coreLoadAttempt]);
 
-  useEffect(() => installCodexNavigation(), []);
+  const openUnreadInDesktop = useEffectEvent((url: string) => {
+    const bridge = (window as Window & {
+      webkit?: { messageHandlers?: { openUnread?: { postMessage: (data: object) => void } } };
+    }).webkit?.messageHandlers?.openUnread;
+    if (!bridge || !coreHydrated) return false;
+    const match = /^codex:\/\/threads\/([^/?#]+)/i.exec(url);
+    if (!match) return false;
+    const id = decodeURIComponent(match[1]);
+    const since = unreadThreadIds[id];
+    if (!since) return false;
+    const completed = threadById.get(id)?.latestTaskCompletedAt || completionCursors.current[id] || 0;
+    bridge.postMessage({ url, since, completed });
+    return true;
+  });
+  useEffect(() => installCodexNavigation(document, (url) => openUnreadInDesktop(url)), []);
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -1237,6 +1399,7 @@ export default function Home() {
     coreHydratedRef.current = true;
     setCoreHydrated(true);
     setCoreHydrationPending(false);
+    refreshBoardRef.current();
   }, [archivedThreads, assignments, coreHydrationPending, hiddenThreads, hiddenWorkstreamIds, notificationMode, notificationVolume, overviewDismissedThreadIds, overviewHiddenWorkstreamIds, overviewManualThreadLinks, overviewPinnedWorkstreamIds, overviewProjectLanes, overviewProjectOrderIds, overviewProjectRailHidden, overviewSelectedThreadIds, overviewSessionOrderByWorkstream, overviewPinnedSessionKeys, overviewSessionSortByWorkstream, overviewShelfPinnedWorkstreamIds, overviewSessionRailHidden, sentMessageSound, timelineTasks, unreadThreadIds, workstreamProjectRoots, workstreams]);
 
   useEffect(() => {
@@ -1275,47 +1438,6 @@ export default function Home() {
   }, [archivedThreads, assignments, coreHydrated, durableRefVersion, hiddenThreads, hiddenWorkstreamIds, notificationMode, notificationVolume, overviewDismissedThreadIds, overviewHiddenWorkstreamIds, overviewManualThreadLinks, overviewPinnedWorkstreamIds, overviewProjectLanes, overviewProjectOrderIds, overviewProjectRailHidden, overviewSelectedThreadIds, overviewSessionOrderByWorkstream, overviewPinnedSessionKeys, overviewSessionSortByWorkstream, overviewShelfPinnedWorkstreamIds, overviewSessionRailHidden, sentMessageSound, timelineTasks, unreadThreadIds, workstreamProjectRoots, workstreams]);
 
   useEffect(() => {
-    const client = coreClientRef.current;
-    const writer = coreWriterRef.current;
-    if (!coreHydrated || !client || !writer) return;
-    const entries = Object.entries(pendingReadStateMutations);
-    if (entries.length === 0) return;
-    let completionCursorsChanged = false;
-    entries.forEach(([threadId, mutation]) => {
-      if (!mutation.unread && mutation.completedAt && mutation.completedAt > (completionCursors.current[threadId] ?? 0)) {
-        completionCursors.current[threadId] = mutation.completedAt;
-        completionCursorsChanged = true;
-      }
-    });
-    if (completionCursorsChanged) setDurableRefVersion((version) => version + 1);
-    let cancelled = false;
-    void Promise.all(entries.map(async ([threadId, mutation]) => {
-      try {
-        await writer.mutate(() => client.setThreadUnread(
-          threadId,
-          mutation.unread,
-          mutation.unreadSince,
-          mutation.completedAt,
-        ));
-      } catch {
-        // The ordinary revision-aware Core writer still carries the same local
-        // intent and will retry it. This compact route mainly closes the
-        // reload/page-close window for read-state changes.
-      }
-    })).finally(() => {
-      if (cancelled) return;
-      setPendingReadStateMutations((current) => {
-        const next = { ...current };
-        entries.forEach(([threadId, mutation]) => {
-          if (next[threadId] === mutation) delete next[threadId];
-        });
-        return next;
-      });
-    });
-    return () => { cancelled = true; };
-  }, [coreHydrated, pendingReadStateMutations]);
-
-  useEffect(() => {
     if (!persistenceReady) return;
     const reconcileOrder = window.setTimeout(() => {
       setOverviewSessionOrderByWorkstream((currentOrder) => {
@@ -1339,7 +1461,7 @@ export default function Home() {
       if (!stopped) setProjectAvailability(projects);
     }).catch(() => { if (!stopped) setProjectAvailability({}); }); };
     refresh();
-    const timer = window.setInterval(refresh, 15_000);
+    const timer = window.setInterval(refresh, 60_000);
     window.addEventListener("focus", refresh);
     return () => { stopped = true; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [coreHydrated, availabilityKey]);
@@ -1569,32 +1691,35 @@ export default function Home() {
   }
 
   const projectPointer = useProjectPointerDrag({
-    onStart: (id) => { projectPointerIdRef.current = id; setOverviewDraggingWorkstreamId(id); setExpandedProjects({}); setShelfOpenId(null); },
-    onTarget: (target) => {
+    onStart: (id) => {
+      projectLocateCleanup.current?.();
+      projectLocateCleanup.current = null;
+      projectPointerIdRef.current = id;
+      setOverviewDraggingWorkstreamId(id);
+      setExpandedProjects({});
+      setShelfOpenId(null);
+    },
+    onLeaveShelf: () => closeProjectTray(false),
+    onTarget: (index) => {
       window.clearTimeout(projectPreviewTimer.current);
-      if (!target) return;
-      // A short dwell keeps cards from shuffling while the pointer is just passing over.
+      if (index === null) { setProjectOrderPreview(null); return; }
+      // Dwell affects only presentation. A fast release uses the final hit test.
       projectPreviewTimer.current = window.setTimeout(() => {
         const dragged = projectPointerIdRef.current;
         if (!dragged) return;
         const lane = focusLaneOrderRef.current.filter((id) => id !== dragged);
-        const at = lane.indexOf(target.targetId);
-        if (at < 0) return;
-        lane.splice(at + (target.edge === "after" ? 1 : 0), 0, dragged);
-        if (lane.join("\n") === focusLaneOrderRef.current.join("\n")) return;
+        lane.splice(index, 0, dragged);
+        if (lane.every((id, i) => focusLaneOrderRef.current[i] === id)) return;
         setProjectOrderPreview([...lane, ...projectOrderRef.current.filter((id) => !lane.includes(id))]);
-      }, 90);
+      }, 65);
     },
     onDrop: (id, destination) => {
       window.clearTimeout(projectPreviewTimer.current);
-      if (destination.kind === "shelf") { setProjectOrderPreview(null); storeShelfProject(id); }
-      else if (destination.kind === "restore") restoreShelfProject(id);
-      else {
-        const shown = focusLaneOrderRef.current.indexOf(id);
-        const index = destination.index >= 0 && !projectOrderPreview ? destination.index : shown;
-        setProjectOrderPreview(null);
-        if (index >= 0 && (projectOrderPreview || destination.index >= 0)) moveOverviewWorkstreamToSlot(id, "focus", index);
-      }
+      if (destination.kind === "shelf") { storeShelfProject(id); return; }
+      if (destination.index < 0) return;
+      if (destination.fromShelf) pinOverviewWorkstream(id);
+      else if (!projectOrderPreview && focusLaneOrderRef.current.indexOf(id) === destination.index) return;
+      moveOverviewWorkstreamToSlot(id, "focus", destination.index);
     },
     onFinish: finishStudioProjectDrag,
   });
@@ -1653,8 +1778,8 @@ export default function Home() {
       latestTaskCompletedAt: thread.latestTaskCompletedAt ?? 0,
     }])) as Record<string, AutoPromotionSignal>;
     // Manual reminders change attention, not Agent activity or board placement.
-    for (const [threadId, mutation] of Object.entries(pendingReadStateMutations)) {
-      if (mutation.unread) promotedUnreadThreadIds.current.add(threadId);
+    for (const [threadId, since] of Object.entries(unreadThreadIds)) {
+      if (since !== completionCursors.current[threadId]) promotedUnreadThreadIds.current.add(threadId);
     }
     const unreadIds = new Set(Object.keys(unreadThreadIds));
     for (const threadId of promotedUnreadThreadIds.current) {
@@ -1822,7 +1947,7 @@ export default function Home() {
         return next;
       });
     })(); }, 0);
-  }, [assignments, codexProjects, codexProjectsAuthoritative, coreHydrated, currentLiveThreads, hiddenThreads, liveThreads, overviewDismissalSaving, overviewHiddenWorkstreamIds, overviewProjectLanes, pendingReadStateMutations, persistenceReady, threadWorkstreamIdsById, unreadThreadIds, workstreamProjectRoots, workstreams]);
+  }, [assignments, codexProjects, codexProjectsAuthoritative, coreHydrated, currentLiveThreads, hiddenThreads, liveThreads, overviewDismissalSaving, overviewHiddenWorkstreamIds, overviewProjectLanes, persistenceReady, threadWorkstreamIdsById, unreadThreadIds, workstreamProjectRoots, workstreams]);
 
   useEffect(() => {
     if (!coreHydrated) return;
@@ -1841,7 +1966,7 @@ export default function Home() {
     }).catch(() => {
       // The visible connection state already reports an unavailable local Adapter.
     });
-  }, [archivedThreads, coreHydrated, current?.id, notificationMode, notificationVolume, sentMessageSound, threadWorkstreamIdsById, workstreams]);
+  }, [adapterRecovery, archivedThreads, coreHydrated, current?.id, notificationMode, notificationVolume, sentMessageSound, threadWorkstreamIdsById, workstreams]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1862,14 +1987,18 @@ export default function Home() {
       const response = await fetch(endpoint, { cache: "no-store" });
       if (!response.ok) throw new Error(`Adapter returned ${response.status}`);
       const result = await response.json();
+      // Keep the adapter response out of React's queued updates and preserve
+      // derived indexes across refreshes with identical session data.
+      const refreshed = Array.isArray(result.threads) ? (result.threads as LiveCodexThread[]).map(boardThread) : [];
+      const projects: CodexProject[] = Array.isArray(result.projects) ? result.projects : [];
       setLiveThreads((currentThreads) => {
-        const refreshed = Array.isArray(result.threads) ? (result.threads as LiveCodexThread[]).map((thread) => ({ ...thread, name: sessionDisplayTitle(thread) })) : [];
+        if (sameJSON(currentThreads, refreshed)) return currentThreads;
         const refreshedIds = new Set(refreshed.map((thread) => thread.id));
         const pendingSearchMatches = currentThreads.filter((thread) => (thread.reason === "Found in conversation search" || thread.pendingCatalogSession) && !refreshedIds.has(thread.id));
-        return [...refreshed, ...pendingSearchMatches];
+        return pendingSearchMatches.length ? [...refreshed, ...pendingSearchMatches] : refreshed;
       });
       setRemoteSources(Array.isArray(result.sources?.remote) ? result.sources.remote : []);
-      setCodexProjects(Array.isArray(result.projects) ? result.projects : []);
+      setCodexProjects((previous) => sameJSON(previous, projects) ? previous : projects);
       setCodexProjectsAuthoritative(result.projectsAuthoritative === true);
       setLiveGeneratedAt(result.generatedAt ?? null);
       setCodexNewProjectRoot(typeof result.config?.newProjectRoot === "string" ? result.config.newProjectRoot : null);
@@ -1878,6 +2007,10 @@ export default function Home() {
       setLiveStatus("unavailable");
     } finally {
       refreshInFlight.current = false;
+      if (sessionRefreshPending.current) {
+        sessionRefreshPending.current = false;
+        void refreshLiveCodex();
+      }
     }
   }, [threadWorkstreamIdsById]);
 
@@ -1890,7 +2023,7 @@ export default function Home() {
     const effectiveRoots = { ...workstreamProjectRoots };
     for (const workstream of workstreams) {
       if (effectiveRoots[workstream.id]) continue;
-      const memberThreads = liveThreads.filter((thread) => threadWorkstreamIdsById.get(thread.id)?.has(workstream.id));
+      const memberThreads = sessionsByProject.get(workstream.id) ?? [];
       const matches = codexProjects.flatMap((project) => {
         const roots = project.roots?.length ? project.roots : [project.root];
         const score = memberThreads.filter((thread) => roots.some((root) => belongsToProjectRoot(thread, root))).length;
@@ -1929,7 +2062,7 @@ export default function Home() {
       setSelected((id) => activeIds.has(id) ? id : synced.activeIds[0] ?? id);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [codexProjects, codexProjectsAuthoritative, coreHydrated, liveThreads, threadWorkstreamIdsById, workstreamProjectRoots, workstreams]);
+  }, [codexProjects, codexProjectsAuthoritative, coreHydrated, sessionsByProject, workstreamProjectRoots, workstreams]);
 
   const showSystemNotification = useCallback((title: string, body: string, tag: string, threadId?: string) => {
     void fetch("http://127.0.0.1:4319/api/native-alert", {
@@ -1949,93 +2082,22 @@ export default function Home() {
     });
   }, [notificationPermission]);
 
+  // Notifications only. The Rust watcher has already committed both fields.
   useEffect(() => {
-    if (!persistenceReady || (coreClientRef.current && !coreHydrated) || liveThreads.length === 0) return;
-    const nextSignals = Object.fromEntries(liveThreads.map((thread) => [thread.id, {
-      state: thread.state,
-      latestTaskCompletedAt: thread.latestTaskCompletedAt ?? 0,
-    }])) as Record<string, { state: LiveState; latestTaskCompletedAt: number }>;
-    const newlyUnreadThreads: LiveCodexThread[] = [];
-    let completionCursorsChanged = false;
+    if (!coreHydrated) return;
+    const previous = notifiedCompletions.current;
+    const cursors = completionCursors.current;
+    notifiedCompletions.current = cursors;
+    if (!previous || notificationMode !== "immediate") return;
     for (const thread of liveThreads) {
-      const previous = previousThreadSignals.current[thread.id];
-      const isLinked = (threadWorkstreamIdsById.get(thread.id)?.size ?? 0) > 0;
-      const latestCompletion = thread.latestTaskCompletedAt ?? 0;
-      const observedCompletion = completionCursors.current[thread.id] ?? 0;
-      const wasDiscoveredAfterBaseline = newlyDiscoveredThreadIds.current.has(thread.id);
-      const hasTimestampedCompletion = hasNewTimestampedCompletion(latestCompletion, observedCompletion, previous?.state, wasDiscoveredAfterBaseline);
-      const hasFallbackCompletionTransition = latestCompletion === 0
-        && Boolean(previous)
-        && thread.state === "completed"
-        && previous?.state !== "completed";
-      const hasNewCompletion = (hasTimestampedCompletion || hasFallbackCompletionTransition)
-        && (latestCompletion > 0
-          ? latestCompletion >= autoPromotionBaselineAt.current
-          : (thread.latestTaskStartedAt ?? 0) >= autoPromotionBaselineAt.current);
-      if (hasNewCompletion && isLinked) {
-        newlyUnreadThreads.push(thread);
-      }
-      if (latestCompletion > observedCompletion) {
-        completionCursors.current[thread.id] = latestCompletion;
-        completionCursorsChanged = true;
-      }
+      const at = cursors[thread.id];
+      if (!at || at <= (previous[thread.id] ?? 0) || unreadThreadIds[thread.id] !== at || archivedThreads[thread.id]) continue;
+      const id = [...(threadWorkstreamIdsById.get(thread.id) ?? [])][0];
+      if (!id) continue;
+      const title = workstreams.find((item) => item.id === id)?.title ?? "AgentTempo";
+      showSystemNotification("Result ready", `${thread.name} · ${title}`, `session-completed-${thread.id}-${at}`, thread.id);
     }
-    newlyDiscoveredThreadIds.current.clear();
-
-    previousThreadSignals.current = nextSignals;
-    hasObservedThreadStates.current = true;
-    let persistenceTimer: number | undefined;
-    let unreadTimer: number | undefined;
-    if (completionCursorsChanged) {
-      writeLegacyRollback(COMPLETION_CURSORS_KEY, JSON.stringify(completionCursors.current));
-      persistenceTimer = window.setTimeout(() => setDurableRefVersion((version) => version + 1), 0);
-    }
-    if (newlyUnreadThreads.length > 0) {
-      unreadTimer = window.setTimeout(() => {
-        setUnreadThreadIds((items) => ({
-          ...items,
-          ...Object.fromEntries(newlyUnreadThreads.map((thread) => [thread.id, thread.latestTaskCompletedAt || Date.now()])),
-        }));
-        // Completion and unread state are derived here, so this is the only reliable
-        // place to emit a result alert. Previously this UI marked a result unread while
-        // a separate server-side poll tried to infer the same transition, which meant
-        // a green completed Session could appear without an accompanying alert.
-        if (notificationMode === "immediate") {
-          newlyUnreadThreads.filter((thread) => !archivedThreads[thread.id]).forEach((thread) => {
-            const workstreamId = [...(threadWorkstreamIdsById.get(thread.id) ?? [])][0];
-            const workstreamTitle = workstreams.find((item) => item.id === workstreamId)?.title ?? "AgentTempo";
-            showSystemNotification("Result ready", `${thread.name} · ${workstreamTitle}`, `session-completed-${thread.id}-${thread.latestTaskCompletedAt ?? Date.now()}`, thread.id);
-          });
-        }
-      }, 0);
-    }
-    return () => {
-      if (persistenceTimer !== undefined) window.clearTimeout(persistenceTimer);
-      if (unreadTimer !== undefined) window.clearTimeout(unreadTimer);
-    };
-  }, [archivedThreads, coreHydrated, liveThreads, notificationMode, persistenceReady, showSystemNotification, threadWorkstreamIdsById, workstreams]);
-
-  useEffect(() => {
-    if (!persistenceReady) return;
-    const readAfterCompletion = liveThreads.flatMap((thread) => {
-      const unreadSince = unreadThreadIds[thread.id];
-      return thread.state !== "completed" && unreadSince && (thread.latestUserMessageAt ?? 0) > unreadSince ? [thread.id] : [];
-    });
-    if (readAfterCompletion.length === 0) return;
-    const timer = window.setTimeout(() => {
-      setUnreadThreadIds((items) => {
-        const next = { ...items };
-        let changed = false;
-        for (const threadId of readAfterCompletion) {
-          if (!next[threadId]) continue;
-          delete next[threadId];
-          changed = true;
-        }
-        return changed ? next : items;
-      });
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [liveThreads, persistenceReady, unreadThreadIds]);
+  }, [archivedThreads, coreHydrated, liveThreads, notificationMode, showSystemNotification, threadWorkstreamIdsById, unreadThreadIds, workstreams]);
 
   useEffect(() => {
     if (liveStatus === "connected") {
@@ -2051,19 +2113,45 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [liveStatus, notificationMode, showSystemNotification]);
 
+  const onSessionChange = useEffectEvent(() => {
+    if (refreshInFlight.current) sessionRefreshPending.current = true;
+    else void refreshLiveCodex();
+    window.dispatchEvent(new Event("agenttempo-session-change"));
+  });
+
   useEffect(() => {
     const firstRefresh = window.setTimeout(() => void refreshLiveCodex(true), 0);
-    const timer = window.setInterval(() => void refreshLiveCodex(false), 15_000);
-    return () => {
-      window.clearTimeout(firstRefresh);
-      window.clearInterval(timer);
-    };
+    return () => window.clearTimeout(firstRefresh);
   }, [refreshLiveCodex]);
 
   useEffect(() => {
     const tabId = window.crypto.randomUUID();
-    const presence = new EventSource(`http://127.0.0.1:4319/api/page-presence?tabId=${encodeURIComponent(tabId)}`);
-    return () => presence.close();
+    const presence = new EventSource(`http://127.0.0.1:4319/api/page-presence?tabId=${tabId}`);
+    let reconnecting = false;
+    presence.addEventListener("board-revision", (event) => refreshBoardRef.current(Number(event.data)));
+    presence.onerror = () => { reconnecting = true; };
+    presence.onopen = () => {
+      if (reconnecting) {
+        refreshBoardRef.current();
+        setAdapterRecovery((count) => count + 1);
+        onSessionChange();
+      }
+      reconnecting = false;
+    };
+    // The adapter owns the shared minute sweep. Only poll independently
+    // when the event stream is offline or the adapter missed a sweep.
+    let lastSignal = Date.now();
+    presence.addEventListener("sessions-changed", () => {
+      lastSignal = Date.now();
+      onSessionChange();
+    });
+    const fallback = window.setInterval(() => {
+      if (presence.readyState !== EventSource.OPEN || Date.now() - lastSignal > 75_000) onSessionChange();
+    }, 60_000);
+    return () => {
+      presence.close();
+      window.clearInterval(fallback);
+    };
   }, []);
 
   // Like a reply un-archiving a mail thread: when you start a new turn in a
@@ -2127,22 +2215,14 @@ export default function Home() {
     );
   }
 
-  function markThreadRead(threadId: string, completedAt?: number) {
-    setThreadUnread(threadId, false, undefined, completedAt);
-  }
-
   function setThreadUnread(threadId: string, unread: boolean, unreadSince?: number, completedAt?: number) {
-    setUnreadThreadIds((items) => {
-      if (unread && unreadSince) return { ...items, [threadId]: unreadSince };
-      if (!items[threadId]) return items;
-      const next = { ...items };
-      delete next[threadId];
-      return next;
-    });
-    setPendingReadStateMutations((current) => ({
-      ...current,
-      [threadId]: { unread, unreadSince, completedAt },
-    }));
+    const client = coreClientRef.current;
+    const writer = coreWriterRef.current;
+    if (!client || !writer || !coreHydrated) return;
+    // Manual toggles use the same completion cursor as native opens.
+    const observed = completedAt || completionCursors.current[threadId];
+    void writer.mutate(() => client.setThreadUnread(threadId, unread, unreadSince, observed))
+      .catch(() => { refreshBoardRef.current(); setSaveStatus("unavailable"); });
   }
 
   function setOverviewThreadUnread(threadId: string, unread: boolean, unreadSince?: number) {
@@ -2329,11 +2409,15 @@ export default function Home() {
   function moveOverviewWorkstreamToSlot(draggedId: string, lane: OverviewLane, slotIndex: number, notice?: string) {
     const previousOrder = [...overviewProjectOrderIds];
     const previousLane = overviewProjectLanes[draggedId] ?? "focus";
+    const wasHidden = overviewHiddenWorkstreamIds.includes(draggedId);
+    const wasPinned = overviewPinnedWorkstreamIds.includes(draggedId);
     const projectName = workstreams.find((item) => item.id === draggedId)?.title ?? "Project";
     setStudioNotice({ text: notice ?? (lane === "onDeck" ? `Stored ${projectName}` : `Moved ${projectName} · position ${slotIndex + 1}`),
       undo: () => {
         setOverviewProjectOrderIds((current) => restoreItemPosition(current, previousOrder, draggedId));
         setOverviewProjectLanes((current) => ({ ...current, [draggedId]: previousLane }));
+        if (wasHidden) setOverviewHiddenWorkstreamIds((ids) => ids.includes(draggedId) ? ids : [...ids, draggedId]);
+        if (!wasPinned) setOverviewPinnedWorkstreamIds((ids) => ids.filter((id) => id !== draggedId));
         setStudioNotice({ text: "Project move undone" });
       },
     });
@@ -2345,7 +2429,8 @@ export default function Home() {
       .filter((group) => group.lane !== lane && group.workstream.id !== draggedId)
       .map((group) => group.workstream.id);
     setOverviewProjectOrderIds((savedIds) => {
-      const boardIds = lane === "focus" ? [...laneIds, ...otherLaneIds] : [...otherLaneIds, ...laneIds];
+      // Keep all other stored folders (including hidden projects) in their relative order.
+      const boardIds = lane === "focus" ? laneIds : [...otherLaneIds, ...laneIds];
       const remainingIds = [...savedIds, ...displayWorkstreams.map((item) => item.id)]
         .filter((id, index, ids) => !boardIds.includes(id) && ids.indexOf(id) === index);
       return [...boardIds, ...remainingIds];
@@ -2765,7 +2850,7 @@ export default function Home() {
                 <div><strong>{thread.name}</strong><span className={`session-state ${stateTone[thread.state]}`}>{stateCopy[thread.state]}</span><ReadStateButton name={thread.name} unread={Boolean(unreadThreadIds[thread.id])} onChange={(unread) => setThreadUnread(thread.id, unread, unread ? Date.now() : undefined, !unread ? thread.latestTaskCompletedAt : undefined)} /></div>
                 <small><span className="current-task-label">Current task</span>{thread.currentTask ?? currentAttentionByThread.get(thread.id)?.title ?? thread.reason}</small>
               </div>
-              <a draggable={false} href={codexThreadUrl(thread)} onClick={() => markThreadRead(thread.id, thread.latestTaskCompletedAt)} aria-label={`Open ${thread.name} in Codex`}>Open in Codex ↗</a>
+              <a draggable={false} href={codexThreadUrl(thread)} aria-label={`Open ${thread.name} in Codex`}>Open in Codex ↗</a>
             </div>
           ))}
         </div>
@@ -2892,6 +2977,46 @@ export default function Home() {
   }
 
 
+  function showHiddenSession(thread: LiveCodexThread, workstreamId: string, row: HTMLElement | null) {
+    const commit = () => {
+      const key = overviewThreadSelectionKey(workstreamId, thread.id);
+      setSessionBoardHidden(thread.id, false, { notify: false });
+      if (!overviewSelectedThreadIds[key] || overviewDismissedThreadIds[key]) void showOverviewSession(workstreamId, thread.id, true);
+      setStudioNotice({ text: `Back on ${workstreams.find((item) => item.id === workstreamId)?.title ?? "the board"}`, undo: () => setSessionBoardHidden(thread.id, true, { notify: false }) });
+    };
+    if (!row || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { commit(); return; }
+    const { height } = row.getBoundingClientRect();
+    row.style.pointerEvents = "none";
+    row.animate([
+      { height: `${height}px`, opacity: 1, transform: "translateX(0)", easing: "cubic-bezier(.23,1,.32,1)" },
+      { height: `${height}px`, opacity: 0, transform: "translateX(-10px)", offset: 0.4, easing: "cubic-bezier(.65,0,.35,1)" },
+      { height: "0px", opacity: 0, transform: "translateX(-10px)", paddingTop: "0px", paddingBottom: "0px" },
+    ], { duration: 280, fill: "forwards" }).onfinish = commit;
+  }
+
+  function renderHiddenSession(thread: LiveCodexThread, workstreamId: string) {
+    const unread = Boolean(unreadThreadIds[thread.id]);
+    const signal = sessionSignal(thread.state, unread);
+    const hiddenAt = boardHiddenAt[thread.id];
+    return (
+      <article key={thread.id} className="studio-hidden-row" data-thread-id={thread.id} data-session-signal={signal.kind}>
+        <SessionStatusMark state={thread.state} unread={unread} />
+        <div className="studio-hidden-copy">
+          <div className="studio-hidden-title"><strong title={thread.name}>{thread.name}</strong>
+            {hiddenAt ? <time dateTime={new Date(hiddenAt).toISOString()} title="When you hid it">Hidden {relativeAge({ latestMessageAt: hiddenAt }, Date.now())}{relativeAge({ latestMessageAt: hiddenAt }, Date.now()) === "now" ? "" : " ago"}</time> : null}</div>
+          <div className="studio-hidden-detail"><span>{signal.kind === "ready" ? "Done" : signal.label}</span><small title={sessionPreview(thread)}>{sessionPreview(thread)}</small></div>
+        </div>
+        <div className="studio-hidden-actions">
+          <button type="button" className="studio-show-button" disabled={!coreHydrated}
+            onClick={(event) => showHiddenSession(thread, workstreamId, event.currentTarget.closest("article"))}
+            aria-label={`Show ${thread.name} on the board`}><ShowOnBoardIcon /><span>Show on board</span></button>
+          <a className="overview-open-button" href={codexThreadUrl(thread)} draggable={false}
+            aria-label={`Open ${thread.name} in Codex`} title="Open in Codex"><OpenInCodexIcon /></a>
+        </div>
+      </article>
+    );
+  }
+
   function renderOverviewSession(thread: LiveCodexThread, contextWorkstreamId?: string, expanded = false, sessionOrder?: LiveCodexThread[], allowReorder = true) {
     const cardRow = Boolean(contextWorkstreamId && !sessionOrder);
     const catalogOnly = Boolean(sessionOrder && contextWorkstreamId && !threadWorkstreamIdsById.get(thread.id)?.has(contextWorkstreamId));
@@ -2915,7 +3040,7 @@ export default function Home() {
     const statusMark = <SessionStatusMark state={thread.state} unread={unread} />;
     const readState = <OverviewReadStateControl name={thread.name} label={signal.kind === "ready" ? "Done" : signal.label} tone={signal.tone} unread={unread}
       onChange={(nextUnread) => setOverviewThreadUnread(thread.id, nextUnread, nextUnread ? Date.now() : undefined)} />;
-    const openSession = <a className="overview-open-button" draggable={false} href={link} onClick={() => setOverviewThreadUnread(thread.id, false)}
+    const openSession = <a className="overview-open-button" draggable={false} href={link}
       aria-label={`Open ${thread.name} in Codex`} title="Open in Codex · Enter"><OpenInCodexIcon /></a>;
     const pinIcon = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m16 3 5 5-3 1-4 5v3l-2 2-3.5-3.5L4 20l4.5-4.5L5 12l2-2h3l5-4z" /></svg>;
     const canReorderTogether = (item: LiveCodexThread) => !contextWorkstreamId || pinned === isSessionPinned(contextWorkstreamId, item.id);
@@ -2937,6 +3062,12 @@ export default function Home() {
         aria-label={`${thread.name}, ${signal.label}${pinned ? ", pinned" : ""}`}
         aria-describedby={canReorder ? `session-order-help-${contextWorkstreamId}-${thread.id}` : undefined}
         tabIndex={canReorder || cardRow ? 0 : undefined}
+        onDoubleClick={(event) => {
+          if (event.button !== 0 || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          const hit = event.target as Element;
+          if (hit.closest("button,a,summary,details,input,select,[popover],.studio-session-grip")) return;
+          event.currentTarget.querySelector<HTMLAnchorElement>("a.overview-open-button")?.click();
+        }}
         aria-keyshortcuts={[canReorder ? "Alt+ArrowUp Alt+ArrowDown" : "", cardRow ? "E Enter" : ""].filter(Boolean).join(" ") || undefined}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
@@ -3174,12 +3305,12 @@ export default function Home() {
           <button
             className={`live-button ${liveStatus}`}
             onClick={() => void refreshLiveCodex(true)}
-            title="Refresh now · status also refreshes automatically every 15 seconds"
+            title="Refresh now · live updates with a 60-second fallback"
           >
             <span className="refresh-symbol" aria-hidden="true">↻</span>
             <span className="refresh-copy">
               <strong>{liveStatus === "loading" ? "Refreshing…" : liveStatus === "unavailable" ? "Reconnect" : "Refresh now"}</strong>
-              <small>{liveStatus === "unavailable" ? "Click to retry" : "Auto every 15s"}</small>
+              <small>{liveStatus === "unavailable" ? "Click to retry" : "Live · 60s backup"}</small>
             </span>
           </button>
         </div>
@@ -3647,7 +3778,7 @@ export default function Home() {
                                 <div><strong>{thread.name}</strong><span className={`session-state ${stateTone[thread.state]}`}>{stateCopy[thread.state]}</span>{!task.completed && <ReadStateButton name={thread.name} unread={Boolean(unreadThreadIds[thread.id])} onChange={(unread) => setThreadUnread(thread.id, unread, unread ? Date.now() : undefined, !unread ? thread.latestTaskCompletedAt : undefined)} />}</div>
                                 <small><span className="current-task-label">Current task</span>{thread.currentTask ?? attention?.title ?? thread.reason}</small>
                               </div>
-                              <a draggable={false} href={codexThreadUrl(thread)} onClick={() => markThreadRead(thread.id, thread.latestTaskCompletedAt)} aria-label={`Open ${thread.name} in Codex`}>Open ↗</a>
+                              <a draggable={false} href={codexThreadUrl(thread)} aria-label={`Open ${thread.name} in Codex`}>Open ↗</a>
                               <button onClick={() => removeSessionFromTimelineTask(task.id, thread.id)} aria-label={`Remove ${thread.name} from ${task.title}`} title="Remove from this task">×</button>
                             </div>
                           );
@@ -3749,7 +3880,7 @@ export default function Home() {
                   <span className={`live-state-dot ${thread.state}`} />
                   <div>
                     <div className="queue-session-title">
-                      <a href={codexThreadUrl(thread)} onClick={() => markThreadRead(thread.id)} title="Open in Codex">{thread.name}<span aria-hidden="true"> ↗</span></a>
+                      <a href={codexThreadUrl(thread)} title="Open in Codex">{thread.name}<span aria-hidden="true"> ↗</span></a>
                       {(threadWorkstreamIdsById.get(thread.id)?.size ?? 0) > 0 && <ReadStateButton name={thread.name} unread={Boolean(unreadThreadIds[thread.id])} onChange={(unread) => setThreadUnread(thread.id, unread, unread ? Date.now() : undefined, !unread ? thread.latestTaskCompletedAt : undefined)} />}
                     </div>
                     <small className="queue-current-task"><span>Current</span>{thread.currentTask ?? "No current prompt detected"}</small>
@@ -3803,7 +3934,7 @@ export default function Home() {
                                 edge={overviewSessionReorderTarget?.workstreamId === id && overviewSessionReorderTarget.threadId === thread.id ? overviewSessionReorderTarget.edge : undefined}
                                 onPointerDown={(event) => beginSessionPointerDrag(event, thread, id)}
                                 onReorder={(direction) => { const target = threads[index + (direction === "before" ? -1 : 1)]; if (target) reorderOverviewSession(id, thread.id, target.id, direction); }}
-                                onRead={() => setOverviewThreadUnread(thread.id, false)} />) : <p className="studio-shelf-empty">No sessions yet</p>}</div>;
+                                />) : <p className="studio-shelf-empty">No sessions yet</p>}</div>;
                             }}
                           />
                         </section>
@@ -3824,13 +3955,26 @@ export default function Home() {
                       ? codexThreadUrl(overviewCodexProjectThread)
                       : null;
                     // Every session chosen for the board is visible. Nothing hides behind "N more".
-                    const visibleThreads = orderedProjectSessions(group.workstream.id);
+                    const stacked = Boolean(stackedProjects[group.workstream.id]);
+                    const ordered = orderedProjectSessions(group.workstream.id);
+                    // Stacked: pinned sessions always lead (pins outrank everything, as on an open card);
+                    // among the rest, needs you, then unread, then running.
+                    const rank = (thread: LiveCodexThread) => isSessionPinned(group.workstream.id, thread.id) ? -1
+                      : thread.state === "waiting" ? 0 : unreadThreadIds[thread.id] ? 1 : thread.state === "running" ? 2 : 3;
+                    const visibleThreads = stacked ? ordered.map((thread, index) => ({ thread, index })).sort((a, b) => rank(a.thread) - rank(b.thread) || a.index - b.index).map(({ thread }) => thread) : ordered;
                     return (
                       <div className="studio-project-slot" data-overview-workstream-id={group.workstream.id} key={group.workstream.id}>
                       <section
                         className={`project-cluster project-status-${group.visualState} ${projectToneClass(group.workstream.id)} ${overviewThreadDropWorkstreamId === group.workstream.id ? "session-drop-active" : ""} ${overviewDraggingWorkstreamId === group.workstream.id ? "is-project-dragging" : ""}`}
                         data-overview-workstream-id={group.workstream.id}
                         data-overview-lane={group.lane}
+                        data-stacked={stacked && visibleThreads.length > 1 ? "true" : undefined}
+                        onPointerEnter={stacked ? (event) => { if (event.pointerType !== "touch") peekStackedCard(event.currentTarget, true); } : undefined}
+                        onPointerLeave={stacked ? (event) => peekStackedCard(event.currentTarget, false) : undefined}
+                        onFocus={stacked ? (event) => peekStackedCard(event.currentTarget, true, true) : undefined}
+                        onBlur={stacked ? (event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) peekStackedCard(event.currentTarget, false); } : undefined}
+                        inert={previewId === group.workstream.id}
+                        data-pointer-dragging={previewId === group.workstream.id ? "restore" : undefined}
                         data-arriving={studioArrivalId === group.workstream.id}
                         data-drop-edge={studioDropMarker?.targetId === group.workstream.id ? studioDropMarker.edge : undefined}
                         data-drop-label={studioDropMarker?.targetId === group.workstream.id ? `${studioDropMarker.edge === "before" ? "Before" : "After"} ${group.workstream.title}` : undefined}
@@ -3880,15 +4024,18 @@ export default function Home() {
                               aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
                               title="Drag to move · Alt + arrow keys to reorder">⠿</button>
                             <div className="overview-project-drag-copy">
-                              <h3 title={group.workstream.title}><span className="studio-project-state" data-state={group.visualState} aria-hidden="true" />{group.workstream.title}</h3>
-                              <small>{[
-                                group.waitingCount > 0 ? `${group.waitingCount} ${group.waitingCount === 1 ? "needs" : "need"} you` : null,
-                                group.unreadCount > 0 ? `${group.unreadCount} unread` : null,
-                                group.runningCount > 0 ? `${group.runningCount} running` : null,
-                                group.attentionCount === 0 && group.runningCount === 0 && group.threads.length > 0 ? `${group.threads.length} ${group.threads.length === 1 ? "session" : "sessions"}` : null,
-                                group.threads.length === 0 ? "Nothing on the board" : null,
-                                availability && !availability.available ? availability.label : null,
-                              ].filter(Boolean).join(" · ")}</small>
+                              <span className="studio-project-mark" data-state={group.visualState} aria-hidden="true">{projectInitials(group.workstream.title)}</span>
+                              <div className="studio-project-heading">
+                                <h3 title={group.workstream.title}>{group.workstream.title}</h3>
+                                <small>
+                                  {group.waitingCount > 0 && <span data-kind="wait">{group.waitingCount} {group.waitingCount === 1 ? "needs" : "need"} you</span>}
+                                  {group.unreadCount > 0 && <span data-kind="unread">{group.unreadCount} unread</span>}
+                                  {group.runningCount > 0 && <span data-kind="run">{group.runningCount} running</span>}
+                                  {group.attentionCount === 0 && group.runningCount === 0 && group.threads.length > 0 && <span>{group.threads.length} {group.threads.length === 1 ? "session" : "sessions"}</span>}
+                                  {group.threads.length === 0 && <span>Nothing on the board</span>}
+                                  {availability && !availability.available && <span>{availability.label}</span>}
+                                </small>
+                              </div>
                             </div>
                           </div>
                           <div className="overview-project-actions">
@@ -3906,9 +4053,16 @@ export default function Home() {
                               className="overview-project-icon-action"
                               onClick={(event) => openStudioProject(group.workstream.id, event.currentTarget)}
                               aria-expanded={studioProject?.id === group.workstream.id && studioProject.mode === "sessions"}
-                              aria-label={`View sessions for ${group.workstream.title}`}
-                              title="View Sessions"
-                            ><ChooseSessionsIcon /></button>
+                              aria-label={`Hidden sessions for ${group.workstream.title}`}
+                              title="Hidden sessions"
+                            ><HideFromBoardIcon /></button>
+                            <button
+                              type="button" className="overview-project-icon-action studio-stack-toggle"
+                              onClick={(event) => { const card = event.currentTarget.closest<HTMLElement>(".project-cluster"); if (card) { delete card.dataset.peek; delete card.dataset.restHeight; delete card.closest<HTMLElement>(".studio-project-slot")?.dataset.peeking; } toggleProjectStacked(group.workstream.id); }}
+                              aria-pressed={stacked}
+                              aria-label={stacked ? `Unstack ${group.workstream.title}` : `Stack ${group.workstream.title} to save space`}
+                              title={stacked ? "Unstack: show every session" : "Stack: show only the most important session"}
+                            ><StackIcon stacked={stacked} /></button>
                             {overviewCodexProjectUrl
                               ? (
                                   <a
@@ -3933,17 +4087,18 @@ export default function Home() {
                           </div>
                         </header>
                         <div className="studio-inline-body">
-                          <div id={`project-sessions-${group.workstream.id}`} className="overview-session-list studio-card-preview">
+                          <div id={`project-sessions-${group.workstream.id}`} className="overview-session-list studio-card-preview" style={{ "--count": visibleThreads.length } as React.CSSProperties}>
                             {visibleThreads.map((thread) => renderOverviewSession(thread, group.workstream.id))}
                             {group.threads.length === 0 && <div className="studio-empty-project">No sessions on the board yet.</div>}
                           </div>
+
                         </div>
                         {overviewThreadDropWorkstreamId === group.workstream.id && <div className="studio-link-target">Release to move here</div>}
                       </section>
                       </div>
                     );
                   })}
-                  {laneGroups.length === 0 && <div className="studio-empty-lane">{overviewDraggingWorkstreamId ? "Release here to place your project" : "Drag a folder into the workspace to get started."}</div>}
+                  {laneGroups.length === 0 && <div className="studio-empty-lane">Drag a folder into the workspace to get started.</div>}
                           </div>
                       </div>
                     );
@@ -3994,7 +4149,6 @@ export default function Home() {
                     key={`${contentSearchMode}:${contentSearchQuery}`} query={contentSearchQuery} mode={contentSearchMode}
                     results={railAiResults ? railAiResults.map((result) => ({ ...result, title: result.sessionTitle })) : (railMessageResults ?? []).map((result) => ({ ...result, evidence: result.snippet }))}
                     projectsFor={(id) => [...(threadWorkstreamIdsById.get(id) ?? [])].flatMap((projectId) => { const name = displayWorkstreams.find((item) => item.id === projectId)?.title; return name ? [name] : []; })}
-                    onRead={(id) => markThreadRead(id)}
                     onPointerDrag={(event, id, title) => beginSessionPointerDrag(event, threadById.get(id) ?? { id, name: title, state: "stale", reason: "Found in conversation search" }, null, "copy")}
                   /> : overviewSessionRailVisibleThreads.map((thread) => {
                     const signal = sessionSignal(thread.state, Boolean(unreadThreadIds[thread.id]));
@@ -4019,7 +4173,7 @@ export default function Home() {
                             <span className="studio-session-status">{signal.kind === "ready" ? "Done" : signal.label}</span>
                           </em>
                         </span>
-                        <a className="studio-rail-open" href={codexThreadUrl(thread)} draggable={false} onClick={() => markThreadRead(thread.id)} aria-label={`Open ${thread.name} in Codex`} title="Open in Codex"><OpenInCodexIcon /></a>
+                        <a className="studio-rail-open" href={codexThreadUrl(thread)} draggable={false} aria-label={`Open ${thread.name} in Codex`} title="Open in Codex"><OpenInCodexIcon /></a>
                       </div>
                     );
                   })}
@@ -4037,13 +4191,9 @@ export default function Home() {
         </section>
       )}
 
-      {studioProject && studioGroup && <StudioSheet title={studioProject.mode === "move" ? `Move ${studioGroup.workstream.title}` : studioGroup.workstream.title}
-        subtitle={studioProject.mode === "move" ? "Choose a workspace position, or put this project on the folder shelf." : [
-          `${studioOrderedThreads.length} sessions`,
-          studioWaitingCount ? `${studioWaitingCount} ${studioWaitingCount === 1 ? "needs" : "need"} you` : null,
-          studioAttentionCount - studioWaitingCount ? `${studioAttentionCount - studioWaitingCount} unread` : null,
-          studioRunningCount ? `${studioRunningCount} running` : null,
-        ].filter(Boolean).join(" · ")}
+      {studioProject && studioGroup && <StudioSheet title={studioProject.mode === "move" ? `Move ${studioGroup.workstream.title}` : `Hidden from ${studioGroup.workstream.title}`}
+        subtitle={studioProject.mode === "move" ? "Choose a workspace position, or put this project on the folder shelf."
+          : studioHiddenThreads.length ? `${studioHiddenThreads.length} hidden · most recently hidden first` : "Nothing hidden"}
         anchor={studioProject.anchor} compact={studioProject.mode === "move"} onClose={closeStudioProject}>
         {studioProject.mode === "move" ? <form className="studio-move-form" onSubmit={(event) => {
           event.preventDefault(); moveOverviewWorkstreamToSlot(studioProject.id, studioMoveLane, studioMoveLane === "onDeck" ? 0 : studioMoveIndex); closeStudioProject();
@@ -4058,32 +4208,17 @@ export default function Home() {
           </select></label>}
           <div className="studio-move-footer"><button type="button" className="studio-remove-project" onClick={() => { removeOverviewWorkstream(studioProject.id); closeStudioProject(); }}>Remove from board</button><button type="submit" className="studio-primary">Move project</button></div>
         </form> : <>
-          <div className="studio-sheet-tools">
-            <div className="studio-session-filters" role="group" aria-label="Filter project sessions">
-              {(["all", "active", "unread"] as const).map((filter) => <button type="button" key={filter} aria-pressed={studioSessionFilter === filter} onClick={() => setStudioSessionFilter(filter)}>{filter === "all" ? "All" : filter === "active" ? "Active" : "Unread"}</button>)}
-            </div>
-            <select className="studio-session-sort" aria-label="Sort project sessions" value={studioSessionSort}
-              onChange={(event) => setStudioSessionSort(event.target.value === "manual" ? "manual" : "recent")}>
-              <option value="recent">Latest message</option>
-              <option value="manual">Manual order</option>
-            </select>
+          <div id={`studio-project-list-${studioGroup.workstream.id}`} className="studio-sheet-list studio-hidden-list">
+            {studioHiddenThreads.map((thread) => renderHiddenSession(thread, studioGroup.workstream.id))}
+            {studioHiddenThreads.length === 0 && <p className="studio-sheet-empty">Nothing is hidden here.<br />Hover a session on the board and press its hide button, or press E.</p>}
           </div>
-          <div id={`studio-project-list-${studioGroup.workstream.id}`} className="studio-sheet-list overview-session-list" data-overview-workstream-id={studioGroup.workstream.id} onScroll={(event) => {
-            event.currentTarget.querySelectorAll("details[open]").forEach((menu) => menu.removeAttribute("open"));
-          }}>
-            {studioFilteredThreads.map((thread) => renderOverviewSession(thread, studioGroup.workstream.id, true, studioOrderedThreads, studioSessionSort === "manual"))}
-            {catalogError && <p className="studio-sheet-empty" role="alert">{catalogError}</p>}
-            {catalogPending && <p className="studio-sheet-empty" role="status">Loading project sessions…</p>}
-            {!catalogPending && !catalogError && studioFilteredThreads.length === 0 && <p className="studio-sheet-empty">{studioSessionFilter !== "all" ? `No ${studioSessionFilter} sessions.` : "No sessions yet. Search in the Sessions sidebar and drag a session here."}</p>}
-          </div>
-          {studioSessionSort === "manual" && <div className="studio-sheet-footnote">Drag linked sessions to reorder · Your order stays fixed</div>}
         </>}
       </StudioSheet>}
       {coreHydrated && <InteractionHints />}
       {coreHydrated && <ProjectFind enabled={coreHydrated} projects={sessionsInSavedOrder(displayWorkstreams,overviewProjectOrderIds).map((project) => ({id:project.id,title:project.title,stored:overviewHiddenWorkstreamIds.includes(project.id) || overviewProjectLanes[project.id]==="onDeck"}))}
         onOpen={() => { finishStudioProjectDrag(); finishOverviewSessionDrag(); finishThreadDrag(); setStudioProject(null); setShelfOpenId(null); setExpandedProjects({}); setOverviewOpen(true); }}
         onLocate={locateProjectInOverview} />}
-      {studioDragging && !overviewDraggingSession && <TransientNotice className="studio-drag-guidance" identity={overviewDraggingWorkstreamId || draggingThreadId}>
+      {studioDragging && !restoringId && !overviewDraggingSession && <TransientNotice className="studio-drag-guidance" identity={overviewDraggingWorkstreamId || draggingThreadId}>
         {overviewDraggingWorkstreamId ? studioDropMarker?.targetId
           ? `${studioDropMarker.edge === "before" ? "Before" : "After"} ${workstreams.find((item) => item.id === studioDropMarker.targetId)?.title ?? "project"} · Workspace`
           : "Drop on Projects to move to On Deck · Esc to cancel"

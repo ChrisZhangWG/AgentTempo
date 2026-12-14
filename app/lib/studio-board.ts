@@ -3,6 +3,12 @@ export type BoardRect = { id: string; left: number; top: number; width: number; 
 /** Hit-test a stationary grid. The source keeps its space until the drop. */
 export function projectDropTarget(cards: BoardRect[], sourceId: string, x: number, y: number) {
   if (!cards.length) return { index: 0, targetId: "", edge: "before" as const };
+  // The clear space below every column always means append, even below a short column.
+  if (cards.every((card) => y > card.top + card.height)) {
+    const others = cards.filter((card) => card.id !== sourceId);
+    const last = others.at(-1);
+    return last ? { index: others.length, targetId: last.id, edge: "after" as const } : null;
+  }
   const distance = (card: BoardRect) => {
     const dx = Math.max(card.left - x, 0, x - card.left - card.width);
     const dy = Math.max(card.top - y, 0, y - card.top - card.height);

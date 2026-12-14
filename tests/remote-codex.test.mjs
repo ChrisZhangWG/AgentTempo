@@ -2,18 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { remoteCodexSnapshot, remoteProjectsFromState, remoteThreadsForProjects, readSSHMetadata, normalizeRemotePath } from '../scripts/agenttempo-core/remote-codex.mjs';
 import { codexProjectsFromState } from '../scripts/codex-session-adapter.mjs';
-const state = { 'local-projects': { local: {id:'local',name:'Local',rootPaths:['/local']} }, 'remote-projects': [{id:'remote',label:'Windows Codex',hostId:'remote-ssh-discovered:windows',remotePath:'D:/example/codex'}] };
-const row = {id:'session',name:'Remote work',cwd:'\\\\?\\D:\\example\\codex\\child',recency_at:42};
+const state = { 'local-projects': { local: {id:'local',name:'Local',rootPaths:['/local']} }, 'remote-projects': [{id:'remote',label:'Windows Codex',hostId:'remote-ssh-discovered:windows',remotePath:'D:/chris/codex'}] };
+const row = {id:'session',name:'Remote work',cwd:'\\\\?\\D:\\chris\\codex\\child',recency_at:42};
 test('includes SSH projects alongside local registry with host-scoped roots', () => {
   const projects = codexProjectsFromState(state);
   assert.equal(projects.length,2); assert.equal(projects[1].name,'Windows Codex');
-  assert.match(projects[1].root,/^ssh:\/\//); assert.equal(normalizeRemotePath(row.cwd),'D:/example/codex/child');
+  assert.match(projects[1].root,/^ssh:\/\//); assert.equal(normalizeRemotePath(row.cwd),'D:/chris/codex/child');
   assert.equal(codexProjectsFromState({'remote-projects':state['remote-projects']}).length,1);
 });
 test('catalogue respects assignments, excludes archived branch/internal records and path siblings', () => {
   const projects=remoteProjectsFromState(state);
   const s={...state,'thread-project-assignments':{moved:{projectKind:'local',projectId:'local'},assigned:{projectKind:'remote',projectId:'remote',hostId:projects[0].hostId}}};
-  const rows=[row,{...row,id:'moved'},{...row,id:'assigned',cwd:'C:/elsewhere'},{...row,id:'sibling',cwd:'D:/example/codex-other'},{...row,id:'branch',attached_thread_parent_id:'session'},{...row,id:'guardian',source:JSON.stringify({subagent:{other:'guardian'}})}];
+  const rows=[row,{...row,id:'moved'},{...row,id:'assigned',cwd:'C:/elsewhere'},{...row,id:'sibling',cwd:'D:/chris/codex-other'},{...row,id:'branch',attached_thread_parent_id:'session'},{...row,id:'guardian',source:JSON.stringify({subagent:{other:'guardian'}})}];
   assert.deepEqual(remoteThreadsForProjects(rows,projects,s).map(t=>t.id),['session','assigned']);
 });
 test('offline refresh retains catalogue but clears live claims; reconnect recovers',async()=>{

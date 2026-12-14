@@ -1,0 +1,19 @@
+[package]
+name = "at-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+time = { version = "0.3", features = ["parsing","formatting"] }
+regex = "1"
+libc = "0.2"
+rusqlite = {version="0.37", features=["bundled","serialize"]}
+sha2 = "0.10"
+zstd = "0.13"
+percent-encoding = "2"
+tiny_http = "0.12"
+
+[profile.release]
+strip = true

@@ -1,0 +1,12 @@
+/* Leave room for the native window controls within the existing top bar. */
+html.desktop #studio-app .topbar { padding-left: 88px; }
+html.desktop #studio-app .brand-mark { display: none; }
+
+/* Signal a state change once. A resting board should not paint at 60 fps. */
+html #studio-app .pulse.active::after,
+html #studio-app .studio-project-mark[data-state="running"]::after,
+html #studio-app .studio-project-state[data-state="running"]::after,
+html #studio-app .session-status-mark .signal-orbit { animation-iteration-count: 1; }
+
+/* Avoid selecting title and sync text when dragging the Mac window. */
+html.desktop #studio-app .topbar { -webkit-user-select: none; user-select: none; }

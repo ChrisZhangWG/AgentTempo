@@ -12,9 +12,9 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{highlightParts(text, query).map((part,index) => part.match ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>)}</>;
 }
 
-export function SessionSearchResults({ results, query, mode, projectsFor, onRead, onDragStart, onDragEnd, draggingId, onPointerDrag, onAdd, addingId }: {
+export function SessionSearchResults({ results, query, mode, projectsFor, onDragStart, onDragEnd, draggingId, onPointerDrag, onAdd, addingId }: {
   results: SearchResult[]; query: string; mode: "messages" | "ai" | "deep";
-  projectsFor: (id: string) => string[]; onRead: (id: string) => void;
+  projectsFor: (id: string) => string[];
   onDragStart?: (event: DragEvent<HTMLElement>, id: string) => void; onDragEnd?: () => void; draggingId?: string | null;
   /** Pointer-driven drag onto a project card (preferred over native drag). */
   onPointerDrag?: (event: PointerEvent<HTMLElement>, id: string, title: string) => void;
@@ -85,7 +85,7 @@ export function SessionSearchResults({ results, query, mode, projectsFor, onRead
           {result.updatedAt > 0 && <p>Session file modified: {new Date(result.updatedAt * 1000).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}. This is not the date of the quoted message.</p>}
         </details>
         {onAdd && <button type="button" className="studio-search-add" disabled={Boolean(addingId)} onClick={() => onAdd(result)}>{addingId === result.id ? "Adding…" : "Add to project"}</button>}
-        <a className="studio-search-open" draggable={false} href={`codex://threads/${encodeURIComponent(result.id)}`} onClick={() => onRead(result.id)}>Open in Codex <span aria-hidden="true">↗</span></a>
+        <a className="studio-search-open" draggable={false} href={`codex://threads/${encodeURIComponent(result.id)}`}>Open in Codex <span aria-hidden="true">↗</span></a>
       </div>;
       return <article className={`studio-search-result${draggingId === result.id ? " is-dragging" : ""}`} key={result.id} data-open={open}
         draggable={!onPointerDrag && Boolean(onDragStart)} onDragStart={(event) => onDragStart?.(event,result.id)} onDragEnd={onDragEnd}
@@ -97,7 +97,7 @@ export function SessionSearchResults({ results, query, mode, projectsFor, onRead
         {!open && <><blockquote className="studio-search-quote"><Highlight text={searchQuote(result.evidence, query)} query={query}/></blockquote>
           <div className="studio-search-result-actions"><button className="studio-search-preview" type="button" aria-label={`Preview ${title}`} onClick={() => void select(result)}>Read context <span aria-hidden="true">↓</span></button>{onAdd
             ? <button type="button" className="studio-search-add" disabled={Boolean(addingId)} onClick={() => onAdd(result)}>{addingId === result.id ? "Adding…" : "Add to project"}</button>
-            : <a className="studio-search-direct-open" draggable={false} href={`codex://threads/${encodeURIComponent(result.id)}`} onClick={() => onRead(result.id)}>Open ↗</a>}</div></>}
+            : <a className="studio-search-direct-open" draggable={false} href={`codex://threads/${encodeURIComponent(result.id)}`}>Open ↗</a>}</div></>}
         {details}
       </article>;
     })}

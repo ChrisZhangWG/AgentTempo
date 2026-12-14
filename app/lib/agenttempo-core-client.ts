@@ -161,10 +161,23 @@ type PendingMutation = {
   reject: (error: unknown) => void;
 };
 
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (!isRecord(value)) return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalValue(value[key])]));
+// Core snapshots are plain JSON. Compare them in place, short-circuiting
+// shared branches instead of sorting, cloning and serializing two whole boards.
+// Object properties with undefined values are omitted on the wire.
+export function sameJSON(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length
+      && a.every((entry, index) => sameJSON(entry ?? null, b[index] ?? null));
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  for (const key in a) {
+    if (Object.hasOwn(a, key) && !sameJSON(a[key], Object.hasOwn(b, key) ? b[key] : undefined)) return false;
+  }
+  for (const key in b) {
+    if (Object.hasOwn(b, key) && !Object.hasOwn(a, key) && b[key] !== undefined) return false;
+  }
+  return true;
 }
 
 function durableCoreContent(state: CoreState) {
@@ -187,8 +200,7 @@ function durableCoreContent(state: CoreState) {
 }
 
 export function hasSameCoreContent(left: CoreState, right: CoreState) {
-  return JSON.stringify(canonicalValue(durableCoreContent(left)))
-    === JSON.stringify(canonicalValue(durableCoreContent(right)));
+  return left === right || sameJSON(durableCoreContent(left), durableCoreContent(right));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -198,7 +210,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Apply only this tab's changes to a newer server document. */
 export function rebaseCoreSnapshot(base: CoreState, desired: CoreState, server: CoreState): CoreState {
   const merge = (baseValue: unknown, desiredValue: unknown, serverValue: unknown): unknown => {
-    if (JSON.stringify(baseValue) === JSON.stringify(desiredValue)) return structuredClone(serverValue);
+    if (sameJSON(baseValue, desiredValue)) return structuredClone(serverValue);
     if (isRecord(baseValue) && isRecord(desiredValue) && isRecord(serverValue)) {
       const output: Record<string, unknown> = { ...serverValue };
       for (const key of new Set([...Object.keys(baseValue), ...Object.keys(desiredValue)])) {
@@ -232,7 +244,7 @@ export function rebaseCoreSnapshot(base: CoreState, desired: CoreState, server: 
         // item was unchanged. A deliberate local reorder wins order conflicts.
         const order = [...desiredValue.map(keyOf), ...serverValue.map(keyOf).filter((id) => !baseById.has(id) && !desiredById.has(id))];
         return order.filter((id) => !(baseById.has(id) && !serverById.has(id)
-          && JSON.stringify(baseById.get(id)) === JSON.stringify(desiredById.get(id))))
+          && sameJSON(baseById.get(id), desiredById.get(id))))
           .map((id) => desiredById.has(id) ? merge(baseById.get(id), desiredById.get(id), serverById.get(id)) : structuredClone(serverById.get(id)));
       }
     }
@@ -313,6 +325,15 @@ export class CoreStateWriter {
   }
 
   async whenIdle() { await this.running; }
+
+  // Advance both baselines together. A remote render must not enqueue an
+  // echo write or displace edits that have not finished saving locally.
+  acceptRemote(state: CoreState) {
+    if (this.disposed || this.hasUnsavedChanges || state.revision <= (this.latest?.revision ?? -1)) return false;
+    this.latest = state;
+    this.rendered = state;
+    return true;
+  }
 
   adopt(state: CoreState) {
     if (!this.latest || state.revision >= this.latest.revision) this.latest = state;

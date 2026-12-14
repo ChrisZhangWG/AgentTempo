@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { open, readFile, readdir, stat } from "node:fs/promises";
 
 import { remoteCodexSnapshot, remoteProjectsFromState } from "./agenttempo-core/remote-codex.mjs";
 
@@ -324,10 +324,14 @@ async function listFromAppServer(limit = DEFAULT_LIMIT, retainedThreadIds = []) 
   let nextId = 1;
   let stderr = "";
 
-  child.on("error", (error) => {
+  let disconnected;
+  function disconnect(error) {
+    disconnected = error;
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
-  });
+  }
+  child.on("error", disconnect);
+  child.once("close", () => disconnect(new Error("Codex App Server exited before replying")));
   child.stdin.on("error", () => {
     // Spawn failures are surfaced through the child error handler above.
   });
@@ -353,6 +357,7 @@ async function listFromAppServer(limit = DEFAULT_LIMIT, retainedThreadIds = []) 
   });
 
   function request(method, params = {}) {
+    if (disconnected) return Promise.reject(disconnected);
     const id = nextId++;
     const promise = new Promise((resolve, reject) => pending.set(String(id), { resolve, reject }));
     child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
@@ -511,11 +516,43 @@ export function inferJsonlStatus(evidence, mtimeMs) {
   return { state: "stale", reason: "No reliable task lifecycle event found", ...lifecycle };
 }
 
-async function inspectRollout(file) {
-  const evidence = {
+async function inspectRollout(file, previous) {
+  // A rollout normally grows by appending complete lines. Verify the old
+  // boundary before reusing evidence across append, rename or truncation.
+  const handle = await open(file.path, "r");
+  try {
+    const info = await handle.stat();
+    const boundary = async (end) => {
+      const bytes = Buffer.alloc(Math.min(128, end));
+      await handle.read(bytes, 0, bytes.length, end - bytes.length);
+      return bytes;
+    };
+    const append = previous && previous.ino === info.ino && previous.size < info.size
+      && previous.tail.at(-1) === 10 && previous.tail.equals(await boundary(previous.size));
+    const start = append ? previous.size : 0;
+    const evidence = append
+      ? { ...previous.evidence, pendingAttentionCalls: new Map(previous.evidence.pendingAttentionCalls) }
+      : emptyEvidence();
+    if (info.size > start) {
+      await readEvidence(handle.createReadStream({
+        start, end: info.size - 1, encoding: "utf8", autoClose: false,
+      }), evidence);
+    }
+    return {
+      size: info.size, mtimeMs: info.mtimeMs, ino: info.ino,
+      tail: await boundary(info.size), evidence,
+      thread: rolloutThread(evidence, { path: file.path, mtimeMs: info.mtimeMs }),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+function emptyEvidence() {
+  return {
     meta: {},
     firstUserText: "",
-    latestUserText: "",
+    currentTask: null,
     latestUserMessageAt: 0,
     latestMessageAt: 0,
     latestAgentActivityAt: 0,
@@ -524,8 +561,11 @@ async function inspectRollout(file) {
     pendingAttentionCalls: new Map(),
     sequence: 0,
   };
+}
+
+async function readEvidence(input, evidence) {
   const lines = createInterface({
-    input: createReadStream(file.path, { encoding: "utf8" }),
+    input,
     crlfDelay: Infinity,
   });
   for await (const line of lines) {
@@ -539,14 +579,22 @@ async function inspectRollout(file) {
     }
     evidence.sequence += 1;
     const payload = entry.payload ?? {};
-    if (entry.type === "session_meta" && !evidence.meta.id) evidence.meta = payload;
+    if (entry.type === "session_meta" && !evidence.meta.id) {
+      // Avoid holding full system instructions in every cached session.
+      const { id, cwd, source, attached_thread, forked_from_id } = payload;
+      evidence.meta = { id, cwd, source, attached_thread, forked_from_id };
+    }
     if (entry.type === "event_msg" && payload.type === "task_started") {
       const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
       if (Number.isFinite(timestamp)) evidence.latestTaskStartedAt = timestamp;
     }
     if (entry.type === "event_msg" && payload.type === "task_complete") {
       const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
-      if (Number.isFinite(timestamp)) evidence.latestTaskCompletedAt = timestamp;
+      if (Number.isFinite(timestamp)) {
+        evidence.latestTaskCompletedAt = timestamp;
+        // A finished turn cannot still be waiting for an unanswered tool call.
+        if (timestamp >= evidence.latestTaskStartedAt) evidence.pendingAttentionCalls.clear();
+      }
     }
     if (entry.type !== "response_item") continue;
     const humanMessage = isHumanUserMessage(payload);
@@ -557,7 +605,7 @@ async function inspectRollout(file) {
     if (humanMessage) {
       const text = messageText(entry);
       if (!evidence.firstUserText) evidence.firstUserText = text;
-      evidence.latestUserText = text;
+      evidence.currentTask = currentTaskFromUserText(text);
       const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : 0;
       evidence.latestUserMessageAt = Number.isFinite(timestamp) ? timestamp : 0;
     } else {
@@ -575,14 +623,17 @@ async function inspectRollout(file) {
       && ["request_user_input", "request_permissions"].includes(payload.name)
       && payload.call_id
     ) {
-      evidence.pendingAttentionCalls.set(payload.call_id, { entry, sequence: evidence.sequence });
+      evidence.pendingAttentionCalls.set(payload.call_id, { entry: { payload: { name: payload.name } }, sequence: evidence.sequence });
     }
   }
 
+}
+
+function rolloutThread(evidence, file) {
   const meta = evidence.meta;
   const userText = evidence.firstUserText;
   const firstTask = currentTaskFromUserText(userText);
-  const currentTask = currentTaskFromUserText(evidence.latestUserText);
+  const currentTask = evidence.currentTask;
   const status = inferJsonlStatus(evidence, file.mtimeMs);
   return {
     id: meta.id || rolloutThreadId(file.path) || file.path,
@@ -603,10 +654,13 @@ async function inspectRollout(file) {
 
 export async function inspectRolloutCached(file) {
   const cached = rolloutInspectionCache.get(file.path);
-  if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) return cached.thread;
-  const thread = await inspectRollout(file);
-  rolloutInspectionCache.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, thread });
-  return thread;
+  if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) {
+    if (cached.thread.state === "running") cached.thread = rolloutThread(cached.evidence, file);
+    return cached.thread;
+  }
+  const updated = await inspectRollout(file, cached);
+  rolloutInspectionCache.set(file.path, updated);
+  return updated.thread;
 }
 
 export async function mapWithConcurrency(items, concurrency, mapper) {
@@ -631,7 +685,12 @@ async function listFromJsonl(limit = DEFAULT_LIMIT, retainedThreadIds = []) {
       };
       return stateRank(a) - stateRank(b) || b.mtimeMs - a.mtimeMs;
     });
-    const threads = await mapWithConcurrency(files, 4, async (file) => {
+    // Drop evidence for files no longer in the active or retained set.
+    const activePaths = new Set(files.map(file => file.path));
+    for (const path of rolloutInspectionCache.keys()) {
+      if (!activePaths.has(path)) rolloutInspectionCache.delete(path);
+    }
+    const threads = await mapWithConcurrency(files, 2, async (file) => {
       try {
         return await inspectRolloutCached(file);
       } catch (error) {
@@ -651,7 +710,7 @@ async function listFromJsonl(limit = DEFAULT_LIMIT, retainedThreadIds = []) {
   }
 }
 
-export async function refreshPrioritySessions(snapshot) {
+export async function refreshPrioritySessions(snapshot, changedPaths) {
   if (!snapshot || !Array.isArray(snapshot.threads)) return snapshot;
   // Reinspect stale records as part of the fast refresh too. A thread can be
   // reported as notLoaded by the short-lived App Server while its rollout is
@@ -659,7 +718,9 @@ export async function refreshPrioritySessions(snapshot) {
   // previous snapshot. Leaving stale records to the slower background pass
   // makes a gray dot appear stuck even though reliable local evidence is now
   // available.
-  const priorityThreads = snapshot.threads.filter((thread) => ["running", "waiting", "stale"].includes(thread.state) && thread.rolloutPath);
+  const priorityThreads = changedPaths
+    ? snapshot.threads.filter((thread) => changedPaths.has(thread.rolloutPath))
+    : snapshot.threads.filter((thread) => ["running", "waiting", "stale"].includes(thread.state) && thread.rolloutPath);
   const updates = new Map();
   await mapWithConcurrency(priorityThreads, 4, async (thread) => {
     try {

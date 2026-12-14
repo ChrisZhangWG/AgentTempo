@@ -1,0 +1,156 @@
+--- main.swift
++++ main.swift
+@@ -1,3 +1,5 @@
++import WebKit
++import QuartzCore
+ import AppKit
+ import SwiftUI
+ 
+@@ -8,11 +10,11 @@
+ }
+ 
+ @MainActor final class MenuApp: NSObject, NSApplicationDelegate {
+-    let model = Model()
++    let model = Model(api: Service(port:Int(CommandLine.arguments[1].split(separator:":").last!)!))
+     private let drag = ProjectDrag()
+     private var afterOpen: Task<Void, Never>?
+     private lazy var desktop = Desktop(model: model)
+-    private lazy var foregroundReader = ForegroundReader(model: model)
++
+     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+     private let panel = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                       backing: .buffered, defer: true)
+@@ -26,7 +28,7 @@
+         // Start near the system controls on crowded displays. Keep any later
+         // position chosen by the user with Command-drag.
+         UserDefaults.standard.register(defaults: ["NSStatusItem Preferred Position Tempo": 460])
+-        item.autosaveName = "Tempo"
++        item.isVisible=false
+         button.image = Self.idleIcon
+         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshIndicator),
+             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+@@ -41,12 +43,12 @@
+         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+         // A mirrored status item can live in a system-owned proxy window.
+         // Observe motion only and check our own window bounds on menu-bar entry.
+-        installHover()
++        updateScreens()
+         NotificationCenter.default.addObserver(self, selector: #selector(updateScreens),
+             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+         panel.onEscape = { [weak self] in self?.hide() }
+         panel.isFloatingPanel = true
+-        panel.level = .popUpMenu
++        panel.level = NSWindow.Level(rawValue:-1);panel.ignoresMouseEvents=true
+         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+         panel.isReleasedWhenClosed = false
+         panel.hidesOnDeactivate = false
+@@ -79,14 +81,63 @@
+         model.showBoard = { [weak self] in self?.openBoard() }
+         desktop.installMenus()
+         model.start()
+-        foregroundReader.start()
+-        if !CommandLine.arguments.contains("--menu-only") && !CommandLine.arguments.contains("--preview") {
+-            openBoard()
+-        }
+-        if CommandLine.arguments.contains("--preview") {
+-            preview = true
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.showPreview() }
+-        }
++
++        Task {await self.runTest()}
++    }
++    private func runTest() async {
++        let screen=NSScreen.screens.first(where:{$0.localizedName.contains("Built-in")})!
++        while let line=await Task.detached(operation:{readLine()}).value {
++            switch line {
++            case let code where code.hasPrefix("eval "):
++                do {print("RESULT",try await desktop.web?.evaluateJavaScript(String(code.dropFirst(5))) ?? "nil")}
++                catch {print("RESULT ERROR",error)}
++            case "drag":
++                _ = try? await desktop.web?.evaluateJavaScript("""
++                window.framesLab=[]; window.doneLab=false;
++                {let last="";function track(t){let g=document.querySelector('.studio-project-carry');if(g && g.style.transform!==last){last=g.style.transform;framesLab.push(t)} if(!doneLab)requestAnimationFrame(track)}requestAnimationFrame(track)}
++                """)
++                await Gesture.run(desktop.window!)
++                let result=try? await desktop.web?.evaluateJavaScript("doneLab=true;JSON.stringify(framesLab)")
++                print("RESULT",result ?? "[]")
++            case "js":
++                let code="JSON.stringify([location.href, document.querySelector('.live-button')?.className,document.querySelectorAll('[data-thread-id]').length,document.querySelectorAll('*').length,document.documentElement.className,document.querySelectorAll('.studio-project-slot').length,document.body.scrollWidth])"
++                let text = try? await desktop.web?.evaluateJavaScript(code)
++                print("RESULT",text ?? "failed")
++            case "refresh":
++                _ = try? await desktop.web?.evaluateJavaScript("document.querySelector('.live-button').click()")
++                print("RESULT ok")
++            case "photo":
++                if let img = try? await desktop.web?.takeSnapshot(configuration:nil),
++                   let rep = NSBitmapImageRep(data:img.tiffRepresentation!) {
++                    try? rep.representation(using:.png,properties:[:])?.write(to:Bundle.main.bundleURL.appendingPathComponent("board.png"))
++                }
++                print("RESULT ok")
++            case "hover":
++                model.locked=true
++                let t=ProcessInfo.processInfo.systemUptime
++                beginHover()
++                for _ in 0..<250 where !panel.isVisible {try? await Task.sleep(for:.milliseconds(2))}
++                panel.contentView?.layoutSubtreeIfNeeded()
++                panel.displayIfNeeded()
++                CATransaction.flush()
++                print("RESULT",(ProcessInfo.processInfo.systemUptime-t)*1000,panel.isVisible,model.focus.count,drag.cards.count)
++            case "show":
++                preview=true;model.locked=true
++                let t=ProcessInfo.processInfo.systemUptime
++                show(screen,center:screen.visibleFrame.midX)
++                panel.contentView?.layoutSubtreeIfNeeded()
++                panel.displayIfNeeded()
++                CATransaction.flush()
++                print("RESULT", (ProcessInfo.processInfo.systemUptime-t)*1000,model.projects.count,model.focus.count)
++            case "hide":hide();print("RESULT ok")
++            case "board":desktop.show();print("RESULT ok")
++            case "close":desktop.window?.close();print("RESULT ok")
++            case "quit":exit(0)
++            default: print("RESULT",model.projects.count,model.focus.count,panel.isVisible)
++            }
++            fflush(stdout)
++        }
++        exit(0)
+     }
+ 
+     // Monochrome version of public/favicon.svg. The cutout takes on the
+@@ -204,7 +255,7 @@
+             }
+             if let self, event.window !== self.panel {
+                 if event.type == .mouseMoved { self.trackPointer() }
+-                else if event.window !== self.item.button?.window { self.dismissOutsidePanel() }
++                else if event.window !== self.item.button?.window { () }
+             }
+             return event
+         }
+@@ -237,17 +288,8 @@
+     }
+ 
+     private func statusFrame(at point: NSPoint) -> NSRect? {
+-        guard let top = NSScreen.screens.first?.frame.maxY,
+-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+-                                                       kCGNullWindowID) as? [[String:Any]] else { return nil }
+-        for window in windows where window[kCGWindowOwnerPID as String] as? Int32 == ProcessInfo.processInfo.processIdentifier {
+-            guard let values = window[kCGWindowBounds as String] as? [String:CGFloat],
+-                  let x = values["X"], let y = values["Y"], let width = values["Width"],
+-                  let height = values["Height"], height <= 40, width < 180 else { continue }
+-            let frame = NSRect(x: x, y: top - y - height, width: width, height: height)
+-            if frame.contains(point) { return frame }
+-        }
+-        return nil
++        let screen=NSScreen.screens.first(where:{$0.localizedName.contains("Built-in")})!
++        return NSRect(x:screen.frame.midX-38,y:screen.visibleFrame.maxY,width:76,height:24)
+     }
+ 
+     private func leftButton() {
+@@ -406,7 +448,7 @@
+         panel.orderFrontRegardless()
+         if mouseMonitor == nil {
+             mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+-                self?.dismissOutsidePanel()
++                ()
+             }
+         }
+     }
