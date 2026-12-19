@@ -11,6 +11,12 @@ import AppKit
             }
             print("FAIL",label,model.error);throw URLError(.timedOut)
         }
+        let sampleQuota = try JSONDecoder().decode(MenuIndex.self, from: Data(#"{"codexWeekly":{"remaining":38,"resetsAt":2000000000}}"#.utf8))
+        try await check("weekly quota expires at reset"){
+            sampleQuota.codexWeekly?.remaining == 38 &&
+            sampleQuota.codexWeekly?.valid(at: Date(timeIntervalSince1970:1999999999)) == true &&
+            sampleQuota.codexWeekly?.valid(at: Date(timeIntervalSince1970:2000000000)) == false
+        }
         guard let active=window else{throw URLError(.badURL)}
         Gesture.send(active,.leftMouseDown,Pt(x:268,y:26))
         Gesture.send(active,.leftMouseUp,Pt(x:268,y:26))

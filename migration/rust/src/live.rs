@@ -14,6 +14,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 #[derive(Default)]
 struct Model {
+    weekly: Option<(i64, u8, i64)>,
     floor: u64,
     pending: std::collections::HashMap<String, u64>,
     listeners: Vec<SyncSender<String>>,
@@ -103,8 +104,22 @@ impl Live {
                         }
                         // Keep activity timestamps fresh for manual reads, but match
                         // the original visibleSignal before waking both UI clients.
-                        let previous = model.files.insert(p.into(), v.clone());
-                        if previous.is_some_and(|old| !visible_change(&old, v)) {
+                        let mut row = v.clone();
+                        let mut quota_changed = false;
+                        if let Some(raw) = row.as_object_mut().and_then(|r| r.remove("_weekly")) {
+                            if let Ok((at, left, reset)) =
+                                serde_json::from_value::<(i64, u8, i64)>(raw)
+                            {
+                                if model.weekly.is_none_or(|old| at > old.0) {
+                                    quota_changed = model
+                                        .weekly
+                                        .is_none_or(|old| (old.1, old.2) != (left, reset));
+                                    model.weekly = Some((at, left, reset));
+                                }
+                            }
+                        }
+                        let previous = model.files.insert(p.into(), row);
+                        if !quota_changed && previous.is_some_and(|old| !visible_change(&old, v)) {
                             return;
                         }
                     }
@@ -204,9 +219,13 @@ impl Live {
         } else {
             fixture(&base.join("remote.json"), json!({}))?
         };
-        let (mut files, remote) = {
+        let (mut files, remote, weekly) = {
             let mut m = self.model.lock().unwrap();
-            (m.files.clone(), m.catalog.merge(&registry, &updates))
+            (
+                m.files.clone(),
+                m.catalog.merge(&registry, &updates),
+                m.weekly,
+            )
         };
         if (!crate::host::active() || !extra.is_empty()) && files.len() >= 100 {
             let present = files
@@ -262,8 +281,9 @@ impl Live {
         if let Some(error) = app.get("error") {
             app_info["error"] = error.clone()
         }
+        let quota = weekly.map(|(_, remaining, reset)| json!({"remaining":remaining,"resetsAt":reset}));
         Ok(
-            json!({"generatedAt":OffsetDateTime::now_utc().format(&Rfc3339)?,"threads":threads,"counts":counts,"projects":projects,"projectsAuthoritative":registry["local-projects"].is_object(),
+            json!({"codexWeekly":quota,"generatedAt":OffsetDateTime::now_utc().format(&Rfc3339)?,"threads":threads,"counts":counts,"projects":projects,"projectsAuthoritative":registry["local-projects"].is_object(),
  "sources":{"remote":remote["sources"],"appServer":app_info,"jsonl":{"ok":true,"count":count}},
  "config":{"newProjectRoot":crate::host::home(&self.root).join("Documents/codex projects/New project")}}),
         )

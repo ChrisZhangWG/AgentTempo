@@ -42,12 +42,13 @@ struct Tool: View {
     let icon: String
     let label: String
     var tint: Color = .muted
+    var hoverTint: Color = .white
     let action: () -> Void
     @State private var hover = false
     var body: some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hover ? .white : tint)
+                .foregroundStyle(hover ? hoverTint : tint)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
                 .background(.white.opacity(hover ? 0.1 : 0), in: RoundedRectangle(cornerRadius: Design.control))
         }.help(label).accessibilityLabel(label).onHover { hover = $0 }
@@ -651,6 +652,54 @@ private struct SearchCabinet: View {
     }
 }
 
+// Schedule only the next visible change, aligned to the reset time.
+private struct ResetSchedule: TimelineSchedule {
+    let reset: Date
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
+        AnySequence(sequence(first: start) { date in
+            let seconds = reset.timeIntervalSince(date)
+            guard seconds > 0 else { return nil }
+            let unit: Double = seconds > 86400 ? 3600 : 60
+            return reset.addingTimeInterval(-(ceil(seconds / unit) - 1) * unit)
+        })
+    }
+
+    static func label(_ seconds: TimeInterval) -> String {
+        let minutes = Int(ceil(seconds / 60))
+        if minutes >= 1440 {
+            let hours = (minutes + 59) / 60
+            return "\(hours / 24)d \(hours % 24)h"
+        }
+        if minutes >= 60 { return "\(minutes / 60)h \(minutes % 60)m" }
+        return "\(minutes)m"
+    }
+}
+
+private struct WeeklyIndicator: View {
+    let quota: CodexWeekly?
+
+    var body: some View {
+        if let quota, quota.valid(at: Date()) {
+            TimelineView(ResetSchedule(reset: quota.reset)) { context in
+                if context.date < quota.reset {
+                    let left = quota.remaining
+                    let reset = quota.reset.formatted(date: .abbreviated, time: .shortened)
+                    let countdown = ResetSchedule.label(quota.reset.timeIntervalSince(context.date))
+                    Text("Codex \(left)% · \(countdown)")
+                        .foregroundStyle(left < 10 ? Color.red : left < 20 ? .orange : .muted)
+                        .help("Codex weekly limit · \(left)% remaining · \(100-left)% used\nResets \(reset) (local time)")
+                        .accessibilityLabel("Codex weekly limit, \(left)% remaining, resets \(reset)")
+                } else { unavailable }
+            }
+        } else { unavailable }
+    }
+
+    private var unavailable: some View {
+        Text("Codex —").help("Weekly limit unavailable. Waiting for the next local Codex update.")
+    }
+}
+
 struct MenuPanel: View {
     @ObservedObject var model: Model
     @FocusState var searching: Bool
@@ -790,7 +839,12 @@ struct MenuPanel: View {
                     Button("Undo") { model.apply(.hide(id, false)) }.foregroundStyle(Color.sky)
                 }
                 Spacer()
-                Tool(icon: "arrow.clockwise", label: "Refresh") { model.refresh() }
+                let feedback = model.feedback
+                let tint: Color = feedback == .updated ? .jade : feedback == .loading ? .sky : feedback == .idle ? .muted : .gold
+                WeeklyIndicator(quota: model.codexWeekly).fixedSize()
+                Tool(icon: feedback.display.icon,
+                     label: feedback.display.title, tint: tint,
+                     hoverTint: feedback == .idle ? .white : tint) { model.manualRefresh() }
                 Tool(icon: "power", label: "Quit AgentTempo") { NSApp.terminate(nil) }
             }.font(.allo(12)).foregroundStyle(Color.muted).padding(.horizontal, 14).frame(height: 33)
         }
