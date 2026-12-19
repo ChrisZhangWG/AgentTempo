@@ -4,6 +4,14 @@ AgentTempo is a local macOS dashboard for coordinating Codex projects and sessio
 
 ![AgentTempo native board in dark mode with fictional projects and sessions](docs/images/native-board.png)
 
+## Weekly Codex usage in the menu bar
+
+Open the menu bar panel to see your remaining weekly Codex allowance and the time until it resets. Hover over the percentage for the exact reset time in your time zone. A green check confirms a successful refresh while the numbers stay visible.
+
+![AgentTempo menu bar panel showing 38% remaining, 2 days and 11 hours until reset, and a green check after refresh](docs/images/menu-quota.png)
+
+AgentTempo reads the latest weekly limit reported in local Codex session logs. It makes no extra network requests for usage data. If the reading has expired or Codex hasn't reported a weekly limit yet, the panel shows `Codex —`. Rebuild both the Rust backend and the macOS app when upgrading.
+
 ## Board and Still Reader
 
 - Drag project cards to reorder them or move them between Focus and On Deck. Open Project Finder with **⌘F** or search session history with **⌘⇧F**.
@@ -12,7 +20,7 @@ AgentTempo is a local macOS dashboard for coordinating Codex projects and sessio
 
 ![Still Reader inside AgentTempo displaying fictional reading material](docs/images/still-reader.png)
 
-Both screenshots were captured from the app with sample data.
+All screenshots use sample data.
 
 ## Build and run the macOS app
 

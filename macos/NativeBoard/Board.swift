@@ -32,9 +32,19 @@ struct Project: Identifiable, Equatable {
     var rank: Int = 0
 }
 
+struct CodexWeekly: Decodable, Equatable {
+    let remaining: Int
+    let resetsAt: TimeInterval
+    var reset: Date { Date(timeIntervalSince1970: resetsAt) }
+    func valid(at date: Date) -> Bool {
+        (0...100).contains(remaining) && reset > date && reset.timeIntervalSince(date) <= 604801
+    }
+}
+
 // Decode only the fields needed by the menu. State changes can reuse this
 // compact index, including sessions newly linked from the full board.
 struct MenuIndex: Decodable {
+    let codexWeekly: CodexWeekly?
     struct Row: Decodable {
         let id: String
         let name, currentTask, state, hostId,cwd,projectId: String?
@@ -44,11 +54,12 @@ struct MenuIndex: Decodable {
         struct Remote: Decodable { let ok: Bool? }
         let remote: [Remote]?
     }
-    private enum Keys: CodingKey { case threads, sources }
+    private enum Keys: CodingKey { case threads, sources, codexWeekly }
     let rows: [String: Row]
     let connection: String
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
+        codexWeekly = try? data.decode(CodexWeekly.self, forKey: .codexWeekly)
         let list = try data.decodeIfPresent([Row].self, forKey: .threads) ?? []
         rows = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let remote = try data.decodeIfPresent(Source.self, forKey: .sources)?.remote ?? []
@@ -459,6 +470,44 @@ final class Service {
         }
     }
 
+    @Published private(set) var codexWeekly: CodexWeekly?
+    enum RefreshFeedback {
+        case idle, loading, updated, localOnly, failed
+        var display: (icon:String, title:String) {
+            switch self {
+            case .idle: return ("arrow.clockwise","Refresh now")
+            case .loading: return ("hourglass","Refreshing…")
+            case .updated: return ("checkmark.circle.fill","Updated")
+            case .localOnly: return ("exclamationmark.circle","Local only")
+            case .failed: return ("exclamationmark.triangle","Failed")
+            }
+        }
+    }
+    @Published private(set) var feedback = RefreshFeedback.idle
+    private var manualPending = false
+    private var feedbackTask: Task<Void,Never>?
+    func manualRefresh() {
+        guard feedback != .loading else { return }
+        feedbackTask?.cancel()
+        feedback = .loading
+        manualPending = true
+        onStatus()
+        refresh()
+    }
+    private func finishRefresh(_ result: RefreshFeedback, started: ContinuousClock.Instant) {
+        feedbackTask = Task { [weak self] in
+            do {
+                try await Task.sleep(until: started.advanced(by:.milliseconds(350)), clock:.continuous)
+                try Task.checkCancellation()
+                self?.feedback = result
+                self?.onStatus()
+                try await Task.sleep(for:.milliseconds(result == .updated ? 1500 : 2800))
+                self?.feedback = .idle
+                self?.onStatus()
+            } catch { return }
+        }
+    }
+
     func refresh(sessions: Bool = true) {
         needsSessions = needsSessions || sessions
         pending = true
@@ -469,6 +518,8 @@ final class Service {
             busy = true
             while pending {
                 pending = false
+                let manualStart = manualPending ? ContinuousClock.now : nil
+                manualPending = false
                 let finishPlacement = placementSaved
                 let full = needsSessions || index == nil
                 needsSessions = false
@@ -476,6 +527,7 @@ final class Service {
                     if full { index = try await api.decode(fullBoard ? "codex-sessions":"codex-sessions?view=menu", as: MenuIndex.self) }
                     let result = try await api.decode("v1/core/state", as: MenuState.Envelope.self)
                     guard let index else { throw URLError(.cannotParseResponse) }
+                    if codexWeekly != index.codexWeekly { codexWeekly = index.codexWeekly }
                     snapshot = result.state
                     let board = Board.parse(result.state, index)
                     if projects != board.projects {
@@ -487,7 +539,11 @@ final class Service {
                     retryRefresh?.cancel()
                     retryRefresh = nil
                     retryDelay = 1
+                    if let manualStart {
+                        finishRefresh(board.remote == "Local · SSH offline" ? .localOnly : .updated, started: manualStart)
+                    }
                 } catch {
+                    if let manualStart { finishRefresh(.failed, started: manualStart) }
                     connection = "Offline"
                     needsSessions = needsSessions || full
                     if retryRefresh == nil {

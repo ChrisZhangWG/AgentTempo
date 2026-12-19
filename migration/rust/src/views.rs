@@ -260,5 +260,5 @@ pub fn menu(snapshot: &V) -> V {
             v
         })
         .collect::<Vec<_>>();
-    json!({"threads":threads,"sources":{"remote":snapshot["sources"]["remote"]}})
+    json!({"codexWeekly":snapshot["codexWeekly"],"threads":threads,"sources":{"remote":snapshot["sources"]["remote"]}})
 }

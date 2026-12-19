@@ -98,6 +98,7 @@ fn task(text: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Evidence {
+    weekly: Option<(i64, u8, i64)>,
     id: Option<String>,
     cwd: V,
     source: V,
@@ -138,6 +139,27 @@ impl Evidence {
             Some("event_msg") => {
                 if let Some(at) = stamp() {
                     match kind {
+                        "token_count" if p["rate_limits"]["limit_id"] == "codex" => {
+                            // A weekly window can be primary or secondary. Never
+                            // combine it with a short window or a model-specific pool.
+                            for key in ["primary", "secondary"] {
+                                let w = &p["rate_limits"][key];
+                                if let (Some(used), Some(reset)) =
+                                    (w["used_percent"].as_f64(), w["resets_at"].as_i64())
+                                {
+                                    if w["window_minutes"] == 10080
+                                        && (0.0..=100.0).contains(&used)
+                                        && reset > at / 1000
+                                        && reset <= at / 1000 + 604801
+                                        && self.weekly.is_none_or(|old| at >= old.0)
+                                    {
+                                        self.weekly =
+                                            Some((at, (100.0 - used).floor() as u8, reset));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         "task_started" => self.start = at,
                         "task_complete" => {
                             self.end = at;
@@ -214,6 +236,9 @@ impl Evidence {
             .or_else(|| UUID.find(path.file_name()?.to_str()?).map(|m| m.as_str()))
             .unwrap_or(&file);
         let mut v = json!({"id":id,"name":task(&self.first).unwrap_or_else(||"Untitled Codex thread".into()),"preview":self.first,"currentTask":self.current,"attachedThread":self.attached,"forkedFromId":self.fork,"latestUserMessageAt":self.user,"latestMessageAt":self.message,"cwd":self.cwd,"source":self.source,"recencyAt":mtime/1000,"rolloutPath":file,"latestTaskStartedAt":self.start,"latestTaskCompletedAt":self.end,"latestAgentActivityAt":self.activity});
+        if let Some(weekly) = self.weekly {
+            v["_weekly"] = json!(weekly);
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -317,4 +342,28 @@ impl Cursor {
         self.tail = boundary(&mut f, self.offset)?;
         Ok(self.ev.snapshot(path, (stamp / 1000000) as i64))
     }
+}
+
+#[test]
+fn weekly_quota_uses_the_latest_valid_codex_window() {
+    let mut evidence = Evidence::default();
+    let mut ingest = |pool: &str, slot: &str, minutes: i64, used: f64, reset: i64| {
+        let event = json!({
+            "timestamp": "2026-01-01T00:00:00Z",
+            "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": {
+                "limit_id": pool,
+                (slot): {"used_percent": used, "window_minutes": minutes, "resets_at": reset}
+            }}
+        });
+        evidence.ingest(event.to_string().as_bytes());
+    };
+    let reset = 1767225600 + 86400;
+    ingest("codex", "primary", 10080, 10.0, reset);
+    ingest("codex", "secondary", 10080, 62.4, reset);
+    ingest("codex", "primary", 300, 97.0, reset);
+    ingest("other", "primary", 10080, 30.0, reset);
+    ingest("codex", "primary", 10080, 105.0, reset);
+    ingest("codex", "primary", 10080, 13.0, reset - 86400);
+    assert_eq!(evidence.weekly, Some((1767225600000, 37, reset)));
 }
