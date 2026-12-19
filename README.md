@@ -1,16 +1,8 @@
 # AgentTempo
 
-AgentTempo is a local macOS dashboard for coordinating Codex projects and sessions. The native app combines an AppKit board with a SwiftUI menu bar panel. See which sessions are running, need input, or have an unread result, then open them in Codex.
+I built AgentTempo to keep track of Codex sessions across multiple projects. Each project has its own card on a local macOS board. See which sessions are running, which need your input and which have results ready to read. Click a session to open the conversation in Codex.
 
 ![AgentTempo native board in dark mode with fictional projects and sessions](docs/images/native-board.png)
-
-## Weekly Codex usage in the menu bar
-
-Open the menu bar panel to see your remaining weekly Codex allowance and the time until it resets. Hover over the percentage for the exact reset time in your time zone. A green check confirms a successful refresh while the numbers stay visible.
-
-![AgentTempo menu bar panel showing 38% remaining, 2 days and 11 hours until reset, and a green check after refresh](docs/images/menu-quota.png)
-
-AgentTempo reads the latest weekly limit reported in local Codex session logs. It makes no extra network requests for usage data. If the reading has expired or Codex hasn't reported a weekly limit yet, the panel shows `Codex —`. Rebuild both the Rust backend and the macOS app when upgrading.
 
 ## Board and Still Reader
 
@@ -19,6 +11,14 @@ AgentTempo reads the latest weekly limit reported in local Codex session logs. I
 - Still Reader loads WebKit when opened. The main board uses AppKit. Closing the window releases the Reader view and reduces the board's graphics memory while the menu bar panel stays available.
 
 ![Still Reader inside AgentTempo displaying fictional reading material](docs/images/still-reader.png)
+
+## Weekly Codex usage in the menu bar
+
+Open the menu bar panel to see your remaining weekly Codex allowance and the time until it resets. Hover over the percentage for the exact reset time in your time zone. A green check confirms a successful refresh while the numbers stay visible.
+
+![AgentTempo menu bar panel showing 38% remaining, 2 days and 11 hours until reset, and a green check after refresh](docs/images/menu-quota.png)
+
+AgentTempo reads the latest weekly limit reported in local Codex session logs. It makes no extra network requests for usage data. If the reading has expired or Codex hasn't reported a weekly limit yet, the panel shows `Codex —`. Rebuild both the Rust backend and the macOS app when upgrading.
 
 All screenshots use sample data.
 
