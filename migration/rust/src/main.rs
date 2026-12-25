@@ -1,3 +1,4 @@
+mod activation;
 mod ai;
 mod alerts;
 mod host;
@@ -46,7 +47,7 @@ fn main() -> index::Result<()> {
                 println!("{}", catalog.merge(&v["state"], &v["updates"]));
             }
         }
-        Some("remote-fetch") if args.len() == 2 => println!("{}", remote::fetch(&args[1])?),
+        Some("remote-fetch") if args.len() == 2 => println!("{}", remote::fetch(&args[1])?["threads"]),
         Some("remote-watch") if args.len() == 2 => remote::watch(&args[1], |event| {
             println!("{event}");
             Ok(())

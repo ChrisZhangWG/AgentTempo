@@ -28,11 +28,11 @@ const home=mkdtempSync(join(tmpdir(),'at-remote-'))
 const env={HOME:home,PATH:home}
 try{
  // Exercise the existing Swift URL builder without opening the app or a live chat.
- const swift=readFileSync('../../macos/MenuBar/Board.swift','utf8').split('struct Project:')[0]
+ const swift=readFileSync('../../macos/NativeBoard/Board.swift','utf8').split('struct ProjectDevice:')[0]
  assert(swift.includes('struct Session:') && swift.includes('var link:'))
  const probe=join(home,'Link.swift')
  writeFileSync(probe,swift+`for host in CommandLine.arguments.dropFirst() {
-   let session=Session(id:"${uuid}",name:"test",host:host,state:"completed",completed:0,task:"",pinned:false)
+   let session=Session(id:"${uuid}",name:"test",host:host,state:"completed",completed:0,task:"",pinned:false,unreadSince:nil)
    print(session.link!.absoluteString)
  }`)
  const hosts=got[0].threads.filter(t=>t.id===uuid).map(t=>t.hostId)

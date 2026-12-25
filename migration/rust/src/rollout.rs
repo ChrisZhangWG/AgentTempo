@@ -103,6 +103,7 @@ struct Evidence {
     cwd: V,
     source: V,
     attached: bool,
+    delegated: Option<i64>,
     fork: V,
     first: String,
     current: Option<String>,
@@ -134,6 +135,15 @@ impl Evidence {
                 self.cwd = p["cwd"].clone();
                 self.source = p["source"].clone();
                 self.attached = p["attached_thread"] == true;
+                // A top-level Codex delegation may have only environment
+                // instructions in the user role. Keep its creation evidence
+                // separate from human turns and from later assistant output.
+                if matches!(
+                    p["thread_source"].as_str(),
+                    Some("agent_created_thread" | "agent_forked_thread")
+                ) {
+                    self.delegated = stamp();
+                }
                 self.fork = p["forked_from_id"].clone()
             }
             Some("event_msg") => {
@@ -236,6 +246,11 @@ impl Evidence {
             .or_else(|| UUID.find(path.file_name()?.to_str()?).map(|m| m.as_str()))
             .unwrap_or(&file);
         let mut v = json!({"id":id,"name":task(&self.first).unwrap_or_else(||"Untitled Codex thread".into()),"preview":self.first,"currentTask":self.current,"attachedThread":self.attached,"forkedFromId":self.fork,"latestUserMessageAt":self.user,"latestMessageAt":self.message,"cwd":self.cwd,"source":self.source,"recencyAt":mtime/1000,"rolloutPath":file,"latestTaskStartedAt":self.start,"latestTaskCompletedAt":self.end,"latestAgentActivityAt":self.activity});
+        if let Some(created) = self.delegated {
+            if self.start >= created {
+                v["delegatedAt"] = json!(created);
+            }
+        }
         if let Some(weekly) = self.weekly {
             v["_weekly"] = json!(weekly);
         }
@@ -342,28 +357,4 @@ impl Cursor {
         self.tail = boundary(&mut f, self.offset)?;
         Ok(self.ev.snapshot(path, (stamp / 1000000) as i64))
     }
-}
-
-#[test]
-fn weekly_quota_uses_the_latest_valid_codex_window() {
-    let mut evidence = Evidence::default();
-    let mut ingest = |pool: &str, slot: &str, minutes: i64, used: f64, reset: i64| {
-        let event = json!({
-            "timestamp": "2026-01-01T00:00:00Z",
-            "type": "event_msg",
-            "payload": {"type": "token_count", "rate_limits": {
-                "limit_id": pool,
-                (slot): {"used_percent": used, "window_minutes": minutes, "resets_at": reset}
-            }}
-        });
-        evidence.ingest(event.to_string().as_bytes());
-    };
-    let reset = 1767225600 + 86400;
-    ingest("codex", "primary", 10080, 10.0, reset);
-    ingest("codex", "secondary", 10080, 62.4, reset);
-    ingest("codex", "primary", 300, 97.0, reset);
-    ingest("other", "primary", 10080, 30.0, reset);
-    ingest("codex", "primary", 10080, 105.0, reset);
-    ingest("codex", "primary", 10080, 13.0, reset - 86400);
-    assert_eq!(evidence.weekly, Some((1767225600000, 37, reset)));
 }

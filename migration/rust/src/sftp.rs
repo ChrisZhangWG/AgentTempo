@@ -65,7 +65,32 @@ impl Wire {
         let Some(a) = self.call(7, &string(path.as_bytes()), 105)? else {
             return Ok(None);
         };
-        let flags = u32be(&a)?;
+        Self::attributes(&a).map(Some)
+    }
+    // Pipeline independent stats. A missing historical file is normal on Windows.
+    fn stats(&mut self, paths: &[String]) -> Result<HashMap<String, (u64, u32)>> {
+        let mut found = HashMap::new();
+        for group in paths.chunks(24) {
+            let mut pending = HashMap::new();
+            for path in group {
+                pending.insert(self.request(7, &string(path.as_bytes()))?, path);
+            }
+            while !pending.is_empty() {
+                let (id, kind, data) = self.read()?;
+                let path = pending.remove(&id).ok_or("Unexpected stat response")?;
+                match kind {
+                    105 => {
+                        found.insert(path.clone(), Self::attributes(&data)?);
+                    }
+                    101 if matches!(u32be(&data)?, 2 | 3) => (),
+                    _ => return Err("Session stat failed".into()),
+                }
+            }
+        }
+        Ok(found)
+    }
+    fn attributes(a: &[u8]) -> Result<(u64, u32)> {
+        let flags = u32be(a)?;
         if flags & 9 != 9 {
             return Err("Incomplete stat".into());
         }
@@ -79,10 +104,10 @@ impl Wire {
             }
             at += 4
         }
-        Ok(Some((
+        Ok((
             u64::from_be_bytes(a.get(4..12).ok_or("Missing size")?.try_into()?),
             u32be(a.get(at + 4..).ok_or("Missing time")?)?,
-        )))
+        ))
     }
     fn bytes(&mut self, path: &str, offset: u64, n: usize) -> Result<Vec<u8>> {
         if n > 32 * 1024 * 1024 {
@@ -142,7 +167,22 @@ fn lifecycle(b: &[u8], partial: bool) -> V {
     }
     V::Array(events)
 }
-fn rows(db: &rusqlite::Connection) -> Result<Vec<V>> {
+fn merge_events(events: &mut V, old: &V) {
+    let Some(out) = events.as_array_mut() else {
+        return;
+    };
+    for kind in ["task_started", "task_complete", "user"] {
+        if !out.iter().any(|e| e["type"] == kind) {
+            if let Some(last) = old
+                .as_array()
+                .and_then(|a| a.iter().rev().find(|e| e["type"] == kind))
+            {
+                out.push(last.clone());
+            }
+        }
+    }
+}
+fn rows(db: &rusqlite::Connection) -> Result<(Vec<V>, Vec<V>)> {
     db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;")?;
     let mut stmt=db.prepare("SELECT id,name,title,preview,cwd,project_id,source,recency_at,rollout_path,attached_thread_parent_id FROM threads WHERE archived=0 ORDER BY recency_at DESC LIMIT 5000")?;
     let mut rows = vec![];
@@ -172,9 +212,17 @@ fn rows(db: &rusqlite::Connection) -> Result<Vec<V>> {
         }
         rows.push(v)
     }
-    Ok(rows)
+    // Older hosts have threads but no project registry.
+    let mut folders = Vec::new();
+    if let Ok(mut roots) = db.prepare("SELECT p.name,r.path FROM projects p JOIN project_roots r ON r.project_id=p.id ORDER BY p.name,r.position") {
+        let records = roots.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+        for (name,path) in records.flatten() {
+            folders.push(json!({"name":name,"path":path}));
+        }
+    }
+    Ok((rows, folders))
 }
-fn metadata(mut data: Vec<u8>, wal: Vec<u8>) -> Result<Vec<V>> {
+fn metadata(mut data: Vec<u8>, wal: Vec<u8>) -> Result<(Vec<V>, Vec<V>)> {
     use rusqlite::Connection;
     if data.len() < 100 || !data.starts_with(b"SQLite format 3\0") {
         return Err("Not a database".into());
@@ -224,12 +272,25 @@ pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
         Some((n, _)) if n > 0 => w.bytes(wal, 0, n as usize)?,
         _ => vec![],
     };
-    if w.stat(db)? != Some(before) || w.stat(wal)? != tail {
+    // Concurrent appends leave the prefix intact. A different WAL generation
+    // or checkpoint requires another snapshot. SQLite checks the frames locally.
+    let after = w.stat(wal)?;
+    if w.stat(db)? != Some(before)
+        || (after != tail
+            && !match (tail, after) {
+                (Some((len, _)), Some((now, _))) if len >= 32 && now >= len => {
+                    w.bytes(wal, 0, 32)? == journal[..32]
+                }
+                _ => false,
+            })
+    {
         return Err("Remote snapshot changed".into());
     }
-    let mut all = metadata(data, journal)?;
+    let (mut all, folders) = metadata(data, journal)?;
     let mut cache = HashMap::new();
-    for row in &mut all {
+    let mut paths = Vec::new();
+    let mut indices = Vec::new();
+    for (i, row) in all.iter_mut().enumerate() {
         let path = row
             .as_object_mut()
             .unwrap()
@@ -248,20 +309,31 @@ pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
             continue;
         }
         let p = format!(".codex/sessions/{rel}");
-        let Some((n, t)) = w.stat(&p)? else { continue };
-        let key = (host.to_owned(), p.clone());
-        let hit = LAST
-            .lock()
-            .unwrap()
-            .get(&key)
-            .filter(|(size, ts, _)| *size == n && *ts == t)
-            .map(|x| x.2.clone());
-        let events = if let Some(v) = hit {
-            v
-        } else {
-            let start = n.saturating_sub(524288);
-            lifecycle(&w.bytes(&p, start, (n - start) as usize)?, start > 0)
+        paths.push(p);
+        indices.push(i);
+    }
+    let stats = w.stats(&paths)?;
+    for (i, p) in indices.into_iter().zip(paths) {
+        let row = &mut all[i];
+        let Some(&(n, t)) = stats.get(&p) else {
+            continue;
         };
+        let key = (host.to_owned(), p.clone());
+        let hit = LAST.lock().unwrap().get(&key).cloned();
+        let events =
+            if let Some((_, _, v)) = hit.as_ref().filter(|(size, ts, _)| *size == n && *ts == t) {
+                v.clone()
+            } else {
+                let start = n.saturating_sub(524288);
+                let mut events = lifecycle(&w.bytes(&p, start, (n - start) as usize)?, start > 0);
+                if let Some((size, _, old)) = hit {
+                    // A long running turn can push its start beyond the tail.
+                    if start > 0 && n > size && start < size {
+                        merge_events(&mut events, &old);
+                    }
+                }
+                events
+            };
         row["events"] = events.clone();
         row["mtimeMs"] = json!(t as u64 * 1000);
         cache.insert(key, (n, t, events));
@@ -269,12 +341,26 @@ pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
     let mut old = LAST.lock().unwrap();
     old.retain(|(h, _), _| h != host);
     old.extend(cache);
-    Ok(V::Array(all))
+    Ok(json!({"threads":all,"folders":folders}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_remote_turn_keeps_start_until_completion() {
+        let prior = json!([{"type":"task_started","at":10},{"type":"user","at":11}]);
+        let mut tail = json!([]);
+        merge_events(&mut tail, &prior);
+        assert_eq!(tail, prior);
+        let mut done = json!([{"type":"task_complete","at":15}]);
+        merge_events(&mut done, &tail);
+        assert_eq!(done[0]["at"], 15);
+        let mut next = json!([{"type":"task_started","at":20}]);
+        merge_events(&mut next, &done);
+        assert_eq!(next[0]["at"], 20);
+        assert_eq!(next.as_array().unwrap().len(), 3);
+    }
     #[test]
     fn active_wal() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("at-wal-test-{}", std::process::id()));
@@ -287,7 +373,7 @@ mod tests {
         );
         drop(db);
         std::fs::remove_dir_all(dir)?;
-        assert_eq!(snapshot?[0]["id"], "abc");
+        assert_eq!(snapshot?.0[0]["id"], "abc");
         Ok(())
     }
 }

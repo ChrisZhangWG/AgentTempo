@@ -62,13 +62,17 @@ impl Drop for Client {
 }
 impl Client {
     fn new() -> Result<Self> {
-        let mut proc =
-            Command::new(std::env::var_os("CODEX_EXECUTABLE").ok_or("No Codex executable")?)
-                .args(["app-server", "--listen", "stdio://"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?;
+        let mut cmd =
+            Command::new(std::env::var_os("CODEX_EXECUTABLE").ok_or("No Codex executable")?);
+        cmd.args(["app-server", "--listen", "stdio://"]);
+        Self::connect(cmd)
+    }
+    fn connect(mut cmd: Command) -> Result<Self> {
+        let mut proc = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
         let (tx, rx) = mpsc::sync_channel(8);
         let out = proc.stdout.take().unwrap();
         thread::spawn(move || {
@@ -141,7 +145,7 @@ fn verify(r: &V, resume: bool, history: bool) -> Result<()> {
         },
         params,
     )?;
-    if !valid(&t["thread"], r) {
+    if !valid(&t["thread"], r) || (history && t["thread"]["historyMode"] != "paginated") {
         return Err("Saved project mismatch".into());
     }
     Ok(())
@@ -183,7 +187,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
     }
     r["phase"] = json!("starting");
     save(path, r)?;
-    let t=&c.call("thread/start",json!({"cwd":r["root"],"projectId":projects[0]["id"],"ephemeral":false,"historyMode":"legacy"}))?["thread"];
+    let t=&c.call("thread/start",json!({"cwd":r["root"],"projectId":projects[0]["id"],"ephemeral":false,"historyMode":"paginated"}))?["thread"];
     if !t["id"].as_str().is_some_and(uuid) {
         return Err("Missing identity".into());
     }
@@ -191,7 +195,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
     r["projectId"] = projects[0]["id"].clone();
     r["phase"] = json!("created");
     save(path, r)?;
-    if !valid(t, r) {
+    if !valid(t, r) || t["historyMode"] != "paginated" {
         return Err("Wrong workspace".into());
     }
     c.call(
@@ -199,7 +203,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
         json!({"threadId":r["threadId"],"name":r["provisionalName"]}),
     )?;
     let t = &c.call("thread/read", json!({"threadId":r["threadId"]}))?["thread"];
-    if !valid(t, r) {
+    if !valid(t, r) || t["historyMode"] != "paginated" {
         return Err("Wrong persisted workspace".into());
     }
     let file = Path::new(t["path"].as_str().ok_or("No rollout")?);
@@ -212,14 +216,119 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
     }
     Err("Not saved".into())
 }
+fn verify_remote(t: &V, r: &V, remote: &crate::remote::LaunchTarget) -> Result<()> {
+    if t["id"] != r["threadId"]
+        || t["historyMode"] != "paginated"
+        || t["projectId"] != r["projectId"]
+        || !t["cwd"]
+            .as_str()
+            .is_some_and(|s| crate::remote::same_windows_path(s, &remote.cwd))
+    {
+        return Err("Wrong remote workspace or history".into());
+    }
+    Ok(())
+}
+fn remote_draft(path: &Path, r: &mut V, remote: &crate::remote::LaunchTarget) -> Result<()> {
+    if r["phase"] == "preparing" {
+        let mut c = Client::connect(crate::remote::codex(&remote.host)?)?;
+        let mut params = json!({});
+        let mut matches = vec![];
+        loop {
+            let page = c.call("project/list", params)?;
+            for project in views::rows(&page["data"]) {
+                if let Some(cwd) = views::rows(&project["roots"])
+                    .filter_map(|s| s["path"].as_str())
+                    .find(|s| crate::remote::same_windows_path(s, &remote.cwd))
+                {
+                    matches.push((project.clone(), cwd.to_owned()));
+                }
+            }
+            let Some(next) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                break;
+            };
+            params = json!({"cursor":next});
+        }
+        let unregistered = matches.is_empty();
+        if matches.len() > 1 {
+            matches.retain(|(p, _)| p["name"] == r["title"])
+        }
+        let (pid, cwd) = match matches.as_slice() {
+            [(p, cwd)] if p["id"].is_string() => (p["id"].clone(), cwd.clone()),
+            [] if unregistered && !remote.child => (V::Null, remote.cwd.clone()),
+            _ => return Err("Missing or ambiguous Windows project".into()),
+        };
+        if c.call("fs/getMetadata", json!({"path":cwd}))?["isDirectory"] != true {
+            return Err("Windows folder unavailable".into());
+        }
+        let mut args = json!({"cwd":cwd,"ephemeral":false,"historyMode":"paginated"});
+        if !pid.is_null() {
+            args["projectId"] = pid.clone()
+        }
+        r["phase"] = json!("starting");
+        r["projectId"] = pid;
+        r["hostId"] = json!(remote.host);
+        r["titled"] = json!(true);
+        save(path, r)?;
+        let result = c.call("thread/start", args)?;
+        let t = &result["thread"];
+        if !t["id"].as_str().is_some_and(uuid) {
+            return Err("Missing identity".into());
+        }
+        r["threadId"] = t["id"].clone();
+        r["phase"] = json!("created");
+        save(path, r)?;
+        verify_remote(t, r, remote)?;
+        c.call(
+            "thread/name/set",
+            json!({"threadId":r["threadId"],"name":r["provisionalName"]}),
+        )?;
+    }
+    // Fresh process, so an in-memory draft cannot pass the persistence check.
+    if !matches!(r["phase"].as_str(), Some("ready" | "created"))
+        || r["hostId"] != remote.host
+        || !r["threadId"].as_str().is_some_and(uuid)
+    {
+        return Err("Unconfirmed Windows draft".into());
+    }
+    let mut c = Client::connect(crate::remote::codex(&remote.host)?)?;
+    let result = c.call(
+        "thread/read",
+        json!({"threadId":r["threadId"],"includeTurns":true}),
+    )?;
+    verify_remote(&result["thread"], r, remote)?;
+    r["phase"] = json!("ready");
+    save(path, r)
+}
+
 pub fn dispatch(root: &Path, path: &str, b: &V, test: bool) -> Result<(u16, V)> {
     let (bytes, state) = store::read(root)?;
     let work = &state["workstreams"];
     let roots = &work["projectRoots"];
+    let registry = if !test
+        && roots.as_object().is_some_and(|r| {
+            r.values()
+                .any(|v| v.as_str().is_some_and(|s| s.starts_with("ssh://")))
+        }) {
+        std::env::var_os("HOME")
+            .and_then(|home| {
+                fs::read(Path::new(&home).join(".codex/.codex-global-state.json")).ok()
+            })
+            .and_then(|bytes| serde_json::from_slice::<V>(&bytes).ok())
+            .unwrap_or_default()
+    } else {
+        V::Null
+    };
     if path.ends_with("availability") {
         let mut a = json!({});
         for id in views::rows(&work["items"]).filter_map(|p| p["id"].as_str()) {
-            a[id] = availability(roots[id].as_str().unwrap_or(""))
+            let folder = roots[id].as_str().unwrap_or("");
+            a[id] = if folder.starts_with("ssh://")
+                && crate::remote::launch_target(&registry, id, folder).is_some()
+            {
+                json!({"available":true,"label":"Ready"})
+            } else {
+                availability(folder)
+            }
         }
         return Ok((200, json!({"projects":a})));
     }
@@ -288,66 +397,81 @@ pub fn dispatch(root: &Path, path: &str, b: &V, test: bool) -> Result<(u16, V)> 
     if r["root"] != folder || r["workstreamId"] != w || r["taskId"] != *task {
         return Ok((409, json!({"error":"Project changed"})));
     }
-    let available = availability(folder);
-    if available["available"] != true {
-        return Ok((422, json!({"error":available["label"]})));
-    }
-    if r["phase"] == "created" && !test {
-        match verify(&r, true, false) {
-            Ok(()) => r["phase"] = json!("ready"),
-            Err(e)
-                if r["linked"] != true
-                    && e.to_string()
-                        == format!(
-                            "no rollout found for thread id {}",
-                            r["threadId"].as_str().unwrap_or("")
-                        ) =>
-            {
-                let t = &Client::new()?.call("thread/read", json!({"threadId":r["threadId"]}))?
-                    ["thread"];
-                if !valid(t, &r)
-                    || t["preview"].as_str().is_some_and(|s| !s.is_empty())
-                    || t["status"]["type"] == "active"
-                {
-                    return Err("Unconfirmed draft".into());
+    let remote = crate::remote::launch_target(&registry, w, folder);
+    if let Some(target) = &remote {
+        if let Err(e) = remote_draft(&path, &mut r, target) {
+            let reason = match e.to_string().as_str() {
+                "Missing or ambiguous Windows project" => "Check the Windows project in Codex",
+                "Windows folder unavailable" => "Windows folder unavailable",
+                _ if r["phase"] == "preparing" => {
+                    "Cannot reach Windows Codex. Check SSH and Codex on Windows."
                 }
-                let old = r["threadId"].take();
-                store::set_item(
-                    &mut r,
-                    "supersededThreadIds",
-                    old.as_str().ok_or("Missing draft")?,
-                    true,
-                );
-                r["projectId"] = V::Null;
-                r["phase"] = json!("preparing")
+                _ => "Could not confirm the Windows draft. Check Codex before trying again.",
+            };
+            return Ok((503, json!({"error":reason})));
+        }
+    } else {
+        let available = availability(folder);
+        if available["available"] != true {
+            return Ok((422, json!({"error":available["label"]})));
+        }
+        if r["phase"] == "created" && !test {
+            match verify(&r, true, false) {
+                Ok(()) => r["phase"] = json!("ready"),
+                Err(e)
+                    if r["linked"] != true
+                        && e.to_string()
+                            == format!(
+                                "no rollout found for thread id {}",
+                                r["threadId"].as_str().unwrap_or("")
+                            ) =>
+                {
+                    let t = &Client::new()?
+                        .call("thread/read", json!({"threadId":r["threadId"]}))?["thread"];
+                    if !valid(t, &r)
+                        || t["preview"].as_str().is_some_and(|s| !s.is_empty())
+                        || t["status"]["type"] == "active"
+                    {
+                        return Err("Unconfirmed draft".into());
+                    }
+                    let old = r["threadId"].take();
+                    store::set_item(
+                        &mut r,
+                        "supersededThreadIds",
+                        old.as_str().ok_or("Missing draft")?,
+                        true,
+                    );
+                    r["projectId"] = V::Null;
+                    r["phase"] = json!("preparing")
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+            save(&path, &r)?
         }
-        save(&path, &r)?
-    }
-    if r["phase"] == "preparing" {
-        save(&path, &r)?;
-        let start = Instant::now();
-        if test {
-            writeln!(
-                fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(root.join("actions.log"))?,
-                "create"
-            )?;
-            r["threadId"] = json!("11111111-1111-4111-8111-111111111111");
-            r["projectId"] = json!("native-course");
-        } else {
-            create(&path, &mut r)?
+        if r["phase"] == "preparing" {
+            save(&path, &r)?;
+            let start = Instant::now();
+            if test {
+                writeln!(
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join("actions.log"))?,
+                    "create"
+                )?;
+                r["threadId"] = json!("11111111-1111-4111-8111-111111111111");
+                r["projectId"] = json!("native-course");
+            } else {
+                create(&path, &mut r)?
+            }
+            let persisted = Instant::now();
+            if !test {
+                verify(&r, false, true)?
+            }
+            r["timingsMs"] = json!({"nativeCreate":persisted.duration_since(start).as_millis(),"savedHistoryCheck":persisted.elapsed().as_millis()});
+            r["phase"] = json!("ready");
+            save(&path, &r)?
         }
-        let persisted = Instant::now();
-        if !test {
-            verify(&r, false, true)?
-        }
-        r["timingsMs"] = json!({"nativeCreate":persisted.duration_since(start).as_millis(),"savedHistoryCheck":persisted.elapsed().as_millis()});
-        r["phase"] = json!("ready");
-        save(&path, &r)?
     }
     if r["phase"] != "ready" {
         return Ok((
@@ -362,7 +486,7 @@ pub fn dispatch(root: &Path, path: &str, b: &V, test: bool) -> Result<(u16, V)> 
         .to_string();
     let mut saved = state.clone();
     if r["linked"] == true {
-        if !test {
+        if !test && remote.is_none() {
             verify(&r, false, false)?
         }
     } else {
@@ -383,7 +507,12 @@ pub fn dispatch(root: &Path, path: &str, b: &V, test: bool) -> Result<(u16, V)> 
         r["linked"] = json!(true);
         save(&path, &r)?
     }
-    let url = format!("codex://threads/{t}");
+    let mut url = format!("codex://threads/{t}");
+    if let Some(target) = &remote {
+        // alias() only accepts unreserved ASCII characters.
+        let host = target.host.replace(':', "%3A");
+        url.push_str(&format!("?hostId={host}"));
+    }
     let opened = !test
         && std::env::var_os("AT_NO_OPEN").is_none()
         && Command::new("/usr/bin/open")
@@ -392,6 +521,59 @@ pub fn dispatch(root: &Path, path: &str, b: &V, test: bool) -> Result<(u16, V)> 
             .is_ok_and(|s| s.success());
     Ok((
         200,
-        json!({"state":saved,"threadId":t,"projectId":r["projectId"],"url":url,"opened":opened}),
+        json!({"state":saved,"threadId":t,"projectId":r["projectId"],"url":url,"hostId":r["hostId"],"opened":opened}),
     ))
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+    use crate::remote::{launch_target, LaunchTarget};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn windows_launch_is_bound_to_saved_host_and_project() {
+        let reg = json!({"remote-projects":[{
+            "id":"parent","hostId":"remote-ssh-discovered:windows","remotePath":"D:/Work"
+        }]});
+        let root = "ssh://remote-ssh-discovered%3Awindows/d:/work";
+        let parent = launch_target(&reg, "codex-project-parent", root).unwrap();
+        assert!(!parent.child);
+        let resolve = |path: &str| {
+            let id = format!(
+                "codex-project-ssh-folder-{:x}",
+                Sha256::digest(path.as_bytes())
+            );
+            launch_target(&reg, &id, path)
+        };
+        let folder = format!("{root}/others");
+        let target = resolve(&folder).unwrap();
+        assert!(target.child);
+        assert_eq!(target.cwd, r"D:\Work\others");
+        assert!(launch_target(&reg, "codex-project-parent", &folder).is_none());
+        assert!(resolve(&format!("{root}/../outside")).is_none());
+        assert!(resolve(&folder.replace("windows", "another")).is_none());
+    }
+
+    #[test]
+    fn remote_draft_requires_matching_saved_paginated_history() {
+        let target = LaunchTarget {
+            host: "remote-ssh-discovered:windows".into(),
+            cwd: r"D:\Work\others".into(),
+            child: true,
+        };
+        let receipt = json!({"threadId":"thread","projectId":"project"});
+        let thread = json!({"id":"thread","projectId":"project","cwd":"d:/work/Others/","historyMode":"paginated"});
+        assert!(verify_remote(&thread, &receipt, &target).is_ok());
+        for (key, value) in [
+            ("id", "other"),
+            ("cwd", "d:/work"),
+            ("projectId", "other"),
+            ("historyMode", "legacy"),
+        ] {
+            let mut wrong = thread.clone();
+            wrong[key] = json!(value);
+            assert!(verify_remote(&wrong, &receipt, &target).is_err());
+        }
+    }
 }

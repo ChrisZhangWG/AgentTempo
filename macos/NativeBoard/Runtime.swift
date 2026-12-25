@@ -19,8 +19,5 @@ enum Runtime {
         return Model(api:Service(port:4319))
         #endif
     }
-    static func tools() {
-        guard !isolated else{return}
-        NSWorkspace.shared.open(URL(string:"http://127.0.0.1:4319/self-tools/")!)
-    }
+
 }

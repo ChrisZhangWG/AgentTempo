@@ -21,6 +21,9 @@ import WebKit
         let value = packet["value"] ?? ""
         do {
             switch action {
+            case "find":
+                reply(true,nil)
+                host?.desktop?.find()
             case "board":
                 reply(true,nil)
                 host?.desktop?.showBoard()
@@ -45,7 +48,9 @@ import WebKit
                 if FileManager.default.fileExists(atPath:file.path) {
                     data = try JSONDecoder().decode([String:String].self, from:Data(contentsOf:file))
                 }
-                reply(["html":try String(contentsOf:resource,encoding:.utf8),"data":data],nil)
+                let mode=host?.pendingMode?.rawValue ?? "read"
+                host?.pendingMode=nil
+                reply(["html":try String(contentsOf:resource,encoding:.utf8),"data":data,"mode":mode,"status":host?.desktop?.canvas?.saveLabel ?? ""],nil)
             case "save":
                 let bytes = Data(value.utf8)
                 let data = try JSONDecoder().decode([String:String].self,from:bytes)

@@ -8,8 +8,8 @@ import WebKit
             case "board":show();print("RESULT ok")
             case "close":window?.close();print("RESULT ok")
             case "refresh":model.refresh();print("RESULT ok")
-            case "reader":
-                openReader()
+            case "reader","read","write":
+                if cmd=="reader"{openReader()} else {canvas?.activate(cmd=="write" ? .writer:.reader)}
                 for _ in 0..<150 {
                     if readerHost?.ready==true{break}
                     try? await Task.sleep(for:.milliseconds(55))
@@ -36,7 +36,8 @@ import WebKit
             case "drag":
                 await Gesture.run(window!)
                 print("RESULT",String(data:try! JSONSerialization.data(withJSONObject:Gesture.samples),encoding:.utf8)!)
-            case "photo":
+            case "light-photo","photo":
+                if cmd=="light-photo" {canvas?.setTheme(0);canvas?.displayIfNeeded()}
                 guard let c=canvas,let rep=c.bitmapImageRepForCachingDisplay(in:c.bounds) else{print("RESULT failed");break}
                 c.cacheDisplay(in:c.bounds,to:rep)
                 try! rep.representation(using:.png,properties:[:])!.write(to:Bundle.main.bundleURL.appendingPathComponent("board.png"))

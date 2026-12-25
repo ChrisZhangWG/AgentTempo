@@ -7,9 +7,7 @@ import AppKit
     var canvas:BoardCanvas?
     var isOpen:Bool{window != nil}
     init(model:Model){self.model=model}
-    let alerts=AlertRouter()
     func sync(){
-        alerts.update(model)
         canvas?.sync()
         if !model.error.isEmpty && canvas?.notice != model.error {canvas?.toast(model.error)}
     }
@@ -31,7 +29,7 @@ import AppKit
             win.delegate=self;win.acceptsMouseMovedEvents=true
             let board=BoardCanvas(model,frame:Rect(x:0,y:0,width:w,height:h))
             win.contentView=board;win.appearance=NSAppearance(named:board.theme==1 ? .darkAqua:.aqua)
-            board.openReader={ [weak self] in self?.openReader() }
+            board.openReader={ [weak self] mode in self?.openReader(mode) }
             window=win;canvas=board;model.checkFolders()
         }
         if Runtime.isolated {window?.ignoresMouseEvents=true;window?.level=NSWindow.Level(rawValue:-2);window?.orderFrontRegardless()}
@@ -39,7 +37,7 @@ import AppKit
         if canvas?.reading==true{window?.makeFirstResponder(readerHost?.web)}else{window?.makeFirstResponder(canvas)}
         if Runtime.smoke {
             DispatchQueue.main.asyncAfter(deadline:.now()+3) { [self] in
-                print("SMOKE",model.projects.count,canvas?.slots.count ?? -1,model.connection,model.mode,canvas?.theme ?? -1,canvas?.stacked.count ?? -1)
+                print("SMOKE",model.projects.count,canvas?.slots.count ?? -1,model.connection,canvas?.theme ?? -1,canvas?.stacked.count ?? -1)
                 if let c=canvas,let path=ProcessInfo.processInfo.environment["AT_CHECK_IMAGE"],
                    let bitmap=c.bitmapImageRepForCachingDisplay(in:c.bounds) {
                     c.cacheDisplay(in:c.bounds,to:bitmap)
@@ -55,11 +53,9 @@ import AppKit
             UserDefaults.standard.set(NSStringFromRect((window as? WorkspaceWindow)?.originalFrame ?? window.frame),forKey:"BoardFrame")
         }
         readerHost?.dispose();readerHost=nil
-        // The model already stores only display fields. Use the compact
-        // endpoint on the next event instead of fetching every chat at close.
         model.fullBoard=false
         canvas?.transition?.invalidate()
-        canvas?.timer?.invalidate();window?.delegate=nil;window?.contentView=nil;canvas=nil;window=nil
+        canvas?.clearSpinners();window?.delegate=nil;window?.contentView=nil;canvas=nil;window=nil
         DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in
             if self?.window == nil { _ = malloc_zone_pressure_relief(nil,0) }
         }
@@ -68,7 +64,7 @@ import AppKit
     @objc func searchHistory(){showBoard();canvas?.browse()}
     @objc func reader(){openReader()}
     @objc func find(){showBoard();canvas?.toggleFind(true)}
-    @objc func reload(){model.refresh()}
+    @objc func reload(){model.manualRefresh()}
     func installMenus(){
         let bar=NSMenu()
         func group(_ name:String)->NSMenu{
@@ -87,7 +83,8 @@ import AppKit
         for (name,action,key) in [("Cut","cut:","x"),("Copy","copy:","c"),("Paste","paste:","v"),("Select All","selectAll:","a")]{
             edit.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)
         }
-        edit.addItem(withTitle:"Find project",action:#selector(find),keyEquivalent:"f").target=self
+        edit.addItem(withTitle:"Search projects and sessions",action:#selector(find),keyEquivalent:"f").target=self
+        edit.addItem(withTitle:"Find project or chat",action:#selector(find),keyEquivalent:"k").target=self
         let lookup=edit.addItem(withTitle:"Search sessions",action:#selector(searchHistory),keyEquivalent:"f")
         lookup.keyEquivalentModifierMask=[.command,.shift];lookup.target=self
         edit.addItem(withTitle:"Refresh",action:#selector(reload),keyEquivalent:"r").target=self

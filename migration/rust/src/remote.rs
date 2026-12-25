@@ -116,10 +116,46 @@ fn map_row(row: &V, projects: &[V], state: &V, now: i64) -> Option<V> {
 #[derive(Default)]
 pub struct Catalog {
     last: HashMap<String, Vec<V>>,
+    folders: HashMap<String, Vec<V>>,
 }
 impl Catalog {
     pub fn merge(&mut self, state: &V, updates: &V) -> V {
-        let projects = projects(state);
+        let mut projects = projects(state);
+        // Only expose registered children of an already configured SSH root.
+        // A stable host-qualified ID keeps equal names on different machines apart.
+        let mut roots: HashSet<_> = projects
+            .iter()
+            .map(|p| string(p, "root").to_owned())
+            .collect();
+        let mut children = Vec::new();
+        for parent in &projects {
+            let host = string(parent, "hostId");
+            if let Some(list) = updates[host]["folders"].as_array() {
+                self.folders.insert(host.to_owned(), list.clone());
+            }
+            let prefix = norm(string(parent, "remotePath")).to_lowercase() + "/";
+            for folder in self.folders.get(host).into_iter().flatten() {
+                let path = norm(string(folder, "path"));
+                let lower = path.to_lowercase();
+                let Some(relative) = lower.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if relative.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                    continue;
+                }
+                let root = format!("{}/{}", string(parent, "root"), relative);
+                if !roots.insert(root.clone()) {
+                    continue;
+                }
+                use sha2::{Digest, Sha256};
+                let id = format!("ssh-folder-{:x}", Sha256::digest(root.as_bytes()));
+                children.push(
+                    json!({"id":id,"hostId":host,"name":folder["name"],"remotePath":path,
+                    "root":root,"roots":[root],"discovered":true}),
+                );
+            }
+        }
+        projects.extend(children);
         let mut hosts = HashSet::new();
         let mut threads = vec![];
         let mut sources = vec![];
@@ -139,8 +175,9 @@ impl Catalog {
                 .cloned()
                 .collect::<Vec<_>>();
             let update = &updates[host];
-            let ok = update.is_array();
-            if let Some(rows) = update.as_array() {
+            let rows = update.as_array().or_else(|| update["threads"].as_array());
+            let ok = rows.is_some();
+            if let Some(rows) = rows {
                 self.last.insert(host.into(), rows.clone());
             }
             let error = update.as_str().unwrap_or("offline");
@@ -164,6 +201,7 @@ impl Catalog {
             }
             sources.push(source)
         }
+        self.folders.retain(|h, _| hosts.contains(h.as_str()));
         self.last.retain(|h, _| hosts.contains(h.as_str()));
         json!({"projects":projects,"threads":threads,"sources":sources})
     }
@@ -211,10 +249,22 @@ pub fn fetch(host: &str) -> Result<V> {
         .ok_or_else(|| "Remote metadata unavailable".into())
 }
 pub fn watch(host: &str, mut notify: impl FnMut(&str) -> Result<()>) -> Result<()> {
-    let mut c=Managed(ssh(host,false)?.arg(r#"powershell.exe -NoProfile -NonInteractive -Command '$w=New-Object System.IO.FileSystemWatcher (Join-Path $HOME ".codex/sessions"),"rollout-*.jsonl"; $w.IncludeSubdirectories=$true; $w.EnableRaisingEvents=$true; Write-Output "ready"; $e=[Console]::In.ReadLineAsync(); while (!$e.IsCompleted) { $r=$w.WaitForChanged([IO.WatcherChangeTypes]::All,2000); if (!$r.TimedOut) { Write-Output "changed" } }'"#).spawn()?);
+    // Windows PowerShell wraps Console.In in SyncTextReader. Its ReadLineAsync
+    // blocks until SSH closes stdin, so the watcher used to stop after "ready".
+    let script = include_str!("remote-watch.ps1");
+    let command = format!(
+        "powershell.exe -NoProfile -NonInteractive -Command '{}'",
+        script.replace(char::from(39), "'\\''")
+    );
+    let mut c = Managed(ssh(host, false)?.arg(command).spawn()?);
     for line in BufReader::new(c.0.stdout.take().unwrap()).lines() {
         let s = line?;
-        if s == "ready" || s == "changed" {
+        if s == "ping" {
+            c.0.stdin
+                .as_mut()
+                .ok_or("Missing watcher input")?
+                .write_all(b"ok\n")?;
+        } else if s == "ready" || s == "changed" {
             notify(&s)?;
         }
     }
@@ -253,4 +303,83 @@ pub fn supervise(state: V) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_children_stay_in_scope_and_survive_disconnect() {
+        let mut catalog = Catalog::default();
+        let state =
+            json!({"remote-projects":[{"hostId":"win","id":"parent","remotePath":"D:/work"}]});
+        let updates = json!({"win":{"folders":[
+            {"name":"Paper","path":"D:/WORK/Paper"},
+            {"name":"Other","path":"D:/working/Other"},
+            {"name":"Escape","path":"D:/work/../private"}
+        ],"threads":[{"id":"a","cwd":"d:/work/paper/code","events":[]}]}});
+        let first = catalog.merge(&state, &updates);
+        assert_eq!(first["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(first["threads"][0]["projectId"], first["projects"][1]["id"]);
+        let last = catalog.merge(&state, &json!({"win":"offline"}));
+        assert_eq!(last["projects"], first["projects"]);
+        assert_eq!(last["threads"][0]["remoteOffline"], true);
+    }
+}
+
+// Resolve only saved Windows roots and the same registered child IDs used by Catalog.
+// The request supplies a board ID, never an SSH alias or command.
+pub struct LaunchTarget {
+    pub host: String,
+    pub cwd: String,
+    pub child: bool,
+}
+pub fn launch_target(reg: &V, id: &str, root: &str) -> Option<LaunchTarget> {
+    use sha2::{Digest, Sha256};
+    let id = id.strip_prefix("codex-project-")?;
+    for parent in projects(reg) {
+        let host = string(&parent, "hostId");
+        let base = string(&parent, "root");
+        let path = string(&parent, "remotePath");
+        if alias(host).is_err()
+            || !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || path.get(1..3) != Some(":/")
+        {
+            continue;
+        }
+        let child = root != base;
+        let cwd = if !child && id == string(&parent, "id") {
+            path.to_string()
+        } else if child && id == format!("ssh-folder-{:x}", Sha256::digest(root.as_bytes())) {
+            let Some(rel) = root.strip_prefix(&format!("{base}/")) else {
+                continue;
+            };
+            if rel.split('/').any(|v| {
+                v.is_empty()
+                    || v.ends_with(['.', ' '])
+                    || v.contains([':', '\\'])
+                    || v.chars().any(char::is_control)
+            }) {
+                continue;
+            }
+            format!("{path}/{rel}")
+        } else {
+            continue;
+        };
+        return Some(LaunchTarget {
+            host: host.to_owned(),
+            cwd: cwd.replace('/', "\\"),
+            child,
+        });
+    }
+    None
+}
+pub fn codex(host: &str) -> Result<Command> {
+    let mut cmd = ssh(host, false)?;
+    cmd.arg("codex app-server --listen stdio://");
+    Ok(cmd)
+}
+pub fn same_windows_path(a: &str, b: &str) -> bool {
+    norm(a).to_lowercase() == norm(b).to_lowercase()
 }

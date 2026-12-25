@@ -1,12 +1,30 @@
-import { Lexer, type Token, type Tokens } from "marked";
+import { Marked, Lexer, type Token, type Tokens } from "marked";
 import { decodeHTML } from "entities";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 
+import { formula } from "./math";
+
+const readerLexer = new Marked({
+  gfm: true, breaks: true,
+  extensions: [{
+    name: "formula", level: "inline",
+    start(src) { return src.search(/\\[([]|\$\$/); },
+    tokenizer(src) {
+      const match = /^(?:\\\[([\s\S]*?)\\\]|\\\(([^\n]*?)\\\)|\$\$([\s\S]*?)\$\$)/.exec(src);
+      if (!match) return;
+      const display = match[2] === undefined;
+      const result = formula(match[1] ?? match[2] ?? match[3], display);
+      return { type: "formula", raw: match[0], text: match[0], display, ...result };
+    },
+  }],
+});
+
 export type MarkdownStyle = {
   start: number;
   end: number;
-  type: "strong" | "emphasis" | "code" | "link" | "delete";
+  type: "strong" | "emphasis" | "code" | "link" | "delete" | "math" | "display";
+  mathML?: string;
   href?: string;
   title?: string | null;
 };
@@ -81,7 +99,11 @@ function flattenInlineTokens(tokens: Token[]) {
     for (const token of items) {
       const nested = "tokens" in token && Array.isArray(token.tokens) ? token.tokens : undefined;
 
-      if (token.type === "br") {
+      if (token.type === "formula") {
+        const start = text.length;
+        append(token.text);
+        if (token.mathML) styles.push({ start, end: text.length, type: token.display ? "display" : "math", mathML: token.mathML });
+      } else if (token.type === "br") {
         append("\n");
       } else if (token.type === "codespan") {
         const start = text.length;
@@ -123,7 +145,7 @@ function flattenInlineTokens(tokens: Token[]) {
 }
 
 function inlineFromSource(source: string) {
-  return flattenInlineTokens(Lexer.lexInline(source, { gfm: true, breaks: true }));
+  return flattenInlineTokens(Lexer.lexInline(source, { ...readerLexer.defaults }));
 }
 
 function parseMarkdownSegment(source: string): MarkdownBlock[] {
@@ -171,7 +193,7 @@ function parseMarkdownSegment(source: string): MarkdownBlock[] {
             ? [{ type: "codespan", raw: token.raw, text: token.text } as Tokens.Codespan]
             : Lexer.lexInline(token && "text" in token
               ? String(token.text).replace(/^\[[ xX]\]\s*/, "")
-              : "", { gfm: true, breaks: true });
+              : "", { ...readerLexer.defaults });
 
         addInlineBlock(list.ordered ? "numbered" : "bullet", primaryInline, {
           marker: list.ordered ? `${start + itemIndex}.` : undefined,
@@ -209,7 +231,7 @@ function parseMarkdownSegment(source: string): MarkdownBlock[] {
         } else {
           const inline = "tokens" in token && Array.isArray(token.tokens)
             ? token.tokens
-            : Lexer.lexInline("text" in token ? String(token.text) : token.raw, { gfm: true, breaks: true });
+            : Lexer.lexInline("text" in token ? String(token.text) : token.raw, { ...readerLexer.defaults });
           addInlineBlock("paragraph", inline, { depth, quoteDepth, listContinuation: true });
         }
       }
@@ -272,7 +294,7 @@ function parseMarkdownSegment(source: string): MarkdownBlock[] {
         const paragraph = token as Tokens.Paragraph;
         addInlineBlock(quoteDepth ? "quote" : "paragraph", paragraph.tokens, { quoteDepth, ...extras });
       } else if (token.type === "text") {
-        const inline = token.tokens?.length ? token.tokens : Lexer.lexInline(token.text, { gfm: true, breaks: true });
+        const inline = token.tokens?.length ? token.tokens : Lexer.lexInline(token.text, { ...readerLexer.defaults });
         addInlineBlock(quoteDepth ? "quote" : "paragraph", inline, { quoteDepth, ...extras });
       } else if (token.type === "blockquote") {
         walkBlocks((token as Tokens.Blockquote).tokens, quoteDepth + 1, extras);
@@ -302,7 +324,7 @@ function parseMarkdownSegment(source: string): MarkdownBlock[] {
     }
   };
 
-  walkBlocks(Lexer.lex(stripCodexPresentationDirectives(source).replace(/\r\n?/g, "\n"), { gfm: true, breaks: true }));
+  walkBlocks(Lexer.lex(stripCodexPresentationDirectives(source).replace(/\r\n?/g, "\n"), { ...readerLexer.defaults }));
   return blocks;
 }
 
@@ -378,17 +400,9 @@ function containsCodexWritingBlock(value: string) {
 export function convertClipboardContent(plainText: string, html: string): ClipboardConversion {
   const normalizedPlain = normalizeVisualListMarkers(stripCodexPresentationDirectives(plainText.replace(/\r\n?/g, "\n")));
 
-  // Browser plain text for a code block looks like Markdown. The rich
-  // representation is unambiguous and must win so it remains code.
-  if (/<pre\b[\s\S]*?<code\b/i.test(html)) {
-    try {
-      const turndown = new TurndownService({ codeBlockStyle: "fenced" });
-      const markdown = turndown.turndown(html).trim();
-      if (markdown) return { text: markdown, source: "rich" };
-    } catch {
-      // Continue with the normal conversion below.
-    }
-  }
+  // Only a standalone code selection should override Markdown-looking text.
+  // A single code fence in a longer answer must not flatten all its tables.
+  const codeOnly = /^\s*<pre\b[^>]*>\s*<code\b[^>]*>(?:(?!<\/code>)[\s\S])*<\/code>\s*<\/pre>\s*$/i.test(html.trim());
 
   // A selected Codex document card has both Markdown text and a richer HTML
   // shell. The HTML must win in this one case; otherwise its Edit / Copy /
@@ -398,7 +412,7 @@ export function convertClipboardContent(plainText: string, html: string): Clipbo
   // The Codex copy button provides the original Markdown in text/plain. It is
   // more faithful than a rendered HTML conversion (notably for headings,
   // nested lists, tables, code fences, and links), so keep it when present.
-  if (!hasCodexWritingCard && hasExplicitMarkdownSyntax(normalizedPlain)) {
+  if (!codeOnly && !hasCodexWritingCard && (hasExplicitMarkdownSyntax(normalizedPlain) || /\\\[|\\\(|\$\$/.test(normalizedPlain))) {
     return { text: normalizedPlain, source: "markdown" };
   }
 
@@ -415,6 +429,15 @@ export function convertClipboardContent(plainText: string, html: string): Clipbo
       strongDelimiter: "**",
     });
     turndown.use(gfm);
+    turndown.addRule("codex-math", {
+      filter: (node) => ["katex", "katex-display"].some(name => node.classList?.contains(name))
+        && !!node.querySelector('annotation[encoding="application/x-tex"]'),
+      replacement: (_, node) => {
+        const element = node as HTMLElement;
+        const tex = element.querySelector('annotation[encoding="application/x-tex"]')?.textContent ?? "";
+        return element.classList.contains("katex-display") ? `\n\n\\[\n${tex}\n\\]\n\n` : `\\(${tex}\\)`;
+      },
+    });
     // A selected Codex response includes the visible Edit / Copy controls in
     // its HTML. Preserve only the document body and add a private marker that
     // the reader can turn back into one card.

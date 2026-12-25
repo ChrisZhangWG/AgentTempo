@@ -127,21 +127,74 @@ fn update(
     Ok(())
 }
 pub fn run(root: &Path, retained: &[String]) -> io::Result<()> {
-    observe(root, || retained.to_vec(), |v| println!("{}", v))
+    observe(root, None, || retained.to_vec(), |v| println!("{}", v))
+}
+// A resumed chat may be older than the newest 128 files. Reserve room
+// for directory watches, sockets and transient reads. Only raise this
+// process's soft limit, never the system or hard limit.
+fn watch_budget() -> usize {
+    // SAFETY: getrlimit initializes the struct on success, and the requested
+    // soft limit is bounded by both the current hard limit and 1024.
+    unsafe {
+        let mut limits = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) != 0 {
+            return 128;
+        }
+        let target = limits.rlim_max.min(1024);
+        if limits.rlim_cur < target {
+            limits.rlim_cur = target;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limits) != 0 {
+                return 128;
+            }
+        }
+        limits.rlim_cur.saturating_sub(256).clamp(128, 768) as usize
+    }
 }
 pub fn observe(
     root: &Path,
+    names: Option<&Path>,
     mut retain_ids: impl FnMut() -> Vec<String>,
     mut send: impl FnMut(&serde_json::Value),
 ) -> io::Result<()> {
     let root = root.canonicalize()?;
     let q = Queue::new()?;
+    let budget = watch_budget();
+    let mut index_handle: Option<File> = None;
+    let mut parent_handle: Option<File> = None;
     let mut handles = HashMap::<PathBuf, File>::new();
     let mut records = HashMap::<PathBuf, Entry>::new();
     let mut first = true;
     let mut deadline = Instant::now();
     loop {
         if Instant::now() >= deadline {
+            if let Some(path) = names {
+                let ino = path
+                    .symlink_metadata()
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.ino());
+                if ino
+                    != index_handle
+                        .as_ref()
+                        .and_then(|f| f.metadata().ok())
+                        .map(|m| m.ino())
+                {
+                    index_handle = ino.and_then(|_| q.attach(path).ok());
+                    send(&json!({"namesChanged":true}));
+                }
+                // A fresh profile may not have an index until its first chat.
+                if index_handle.is_some() {
+                    parent_handle = None;
+                } else if parent_handle.is_none() {
+                    parent_handle = path.parent().and_then(|parent| q.attach(parent).ok());
+                    if parent_handle.is_some() && path.is_file() && ino.is_none() {
+                        continue;
+                    }
+                }
+            }
             let mut dirs = vec![];
             let mut files = vec![];
             if inventory(&root, &mut dirs, &mut files).is_err() {
@@ -206,7 +259,7 @@ pub fn observe(
             let wanted: HashSet<_> = std::iter::once(root.clone())
                 .chain(parents)
                 .chain(dirs.into_iter().take(96))
-                .chain(files.iter().take(128).map(|x| x.2.clone()))
+                .chain(files.iter().take(budget).map(|x| x.2.clone()))
                 .collect();
             handles.retain(|p, f| {
                 wanted.contains(p)
@@ -254,6 +307,23 @@ pub fn observe(
         }
         match q.next(deadline.saturating_duration_since(Instant::now())) {
             Ok(Some((fd, dead))) => {
+                if parent_handle.as_ref().is_some_and(|f| f.as_raw_fd() == fd) {
+                    if dead {
+                        parent_handle = None;
+                    }
+                    if names.is_some_and(|path| path.is_file()) {
+                        deadline = Instant::now();
+                    }
+                    continue;
+                }
+                if index_handle.as_ref().is_some_and(|f| f.as_raw_fd() == fd) {
+                    if dead {
+                        index_handle = None;
+                        deadline = Instant::now();
+                    }
+                    send(&json!({"namesChanged":true}));
+                    continue;
+                }
                 if let Some((p, _)) = handles.iter().find(|(_, h)| h.as_raw_fd() == fd) {
                     if dead || !records.contains_key(p) {
                         deadline = Instant::now()

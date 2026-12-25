@@ -264,3 +264,38 @@ test("keeps a Codex document card when its plain-text fallback contains Markdown
   assert.equal(result.source, "rich");
   assert.equal(parseMarkdownBlocks(result.text)[0].kind, "document");
 });
+
+test("mixed Codex copy keeps Markdown tables and diagrams even with HTML code", () => {
+  const text = "# Plan\n\n```text\nA → B\n```\n\n|A|B|\n|---|---:|\n|1|2|";
+  const html = "<h1>Plan</h1><pre><code>A → B</code></pre><table></table>";
+  const converted = convertClipboardContent(text, html);
+  assert.equal(converted.text, text);
+  assert.deepEqual(parseMarkdownBlocks(converted.text).map(b => b.kind), ["heading", "code", "table"]);
+});
+
+test("math in prose, displays and tables preserves surrounding text offsets", () => {
+  const [p, display, table, code] = parseMarkdownBlocks(String.raw`其中 \(H_i\) 是 **工时**。
+
+\[
+\frac{\sum_{j=1}^{K} F_j}{Q}
+\]
+
+| 参数 | 意义 |
+|---|---|
+| \(K\) | 数量 |
+
+` + "`\\(K\\)`");
+  assert.equal(p.text.slice(p.styles[1].start,p.styles[1].end), "工时");
+  assert.match(p.styles[0].mathML!, /<msub>/);
+  assert.match(display.styles[0].mathML!, /<mfrac>/);
+  assert.doesNotMatch(display.styles[0].mathML!, /<annotation/);
+  assert.equal(table.styles[0].type, "math");
+  assert.equal(code.styles[0].type, "code");
+});
+
+test("invalid math stays readable and untrusted commands cannot create HTML links", () => {
+  const bad = "\\(\\notARealCommand{1}\\)";
+  assert.equal(parseMarkdownBlocks(bad)[0].text, bad);
+  const link = parseMarkdownBlocks("\\(\\href{javascript:bad}{x}\\)")[0];
+  assert.doesNotMatch(link.styles[0]?.mathML ?? "", /href=|<script|<a /i);
+});

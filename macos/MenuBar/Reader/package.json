@@ -1,1 +1,1 @@
-{"name":"agenttempo-reader","private":true,"dependencies":{"entities":"7.0.1","marked":"18.0.11","turndown":"7.2.4","turndown-plugin-gfm":"1.0.2"},"devDependencies":{"@types/turndown":"^5.0.6"}}
+{"name":"agenttempo-reader","private":true,"dependencies":{"@codemirror/commands":"6.11.2","@codemirror/lang-markdown":"6.5.3","@codemirror/language":"6.13.1","@codemirror/state":"6.7.6","@codemirror/view":"6.44.4","entities":"7.0.1","katex":"0.19.1","marked":"18.0.11","turndown":"7.2.4","turndown-plugin-gfm":"1.0.2"},"devDependencies":{"@types/turndown":"^5.0.6"}}

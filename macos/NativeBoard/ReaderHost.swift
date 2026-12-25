@@ -6,7 +6,35 @@ import WebKit
     let bridge:ReaderBridge
     weak var desktop:Desktop?
     var bar=NSSize.zero,controls=[NSRect]()
-    var ready=false
+    var pendingMode:ReaderMode?
+    var ready=false {didSet{if ready {present()}}}
+    private var presentation=0
+
+    // Keep the board visible until the requested workspace has mounted.
+    func present(){
+        guard !web.isHidden else{return}
+        presentation += 1
+        let ticket=presentation
+        guard ready else {
+            // Preserve the host's error message if the bundle cannot load.
+            DispatchQueue.main.asyncAfter(deadline:.now()+2) { [weak self] in
+                guard let self,!ready,presentation==ticket,!web.isHidden else{return}
+                web.alphaValue=1
+            }
+            return
+        }
+        let mode=pendingMode?.rawValue ?? ""
+        pendingMode=nil
+        // The initial document has already mounted and focused its chosen mode.
+        let reveal: () -> Void = { [weak self] in
+            guard let self,presentation==ticket,!web.isHidden else{return}
+            // The toolbar stays still. Only the document fades, inside WebKit.
+            self.web.alphaValue=1
+        }
+        if mode.isEmpty {reveal();return}
+        let status=desktop?.canvas?.saveLabel ?? ""
+        web.callAsyncJavaScript("window.selectWorkspace(mode,status)",arguments:["mode":mode,"status":status],in:nil,in:.page){ _ in reveal() }
+    }
     var crashed=false
     init(_ owner:Desktop,canvas:BoardCanvas){
         desktop=owner
@@ -18,6 +46,7 @@ import WebKit
         config.userContentController.addScriptMessageHandler(bridge,contentWorld:.page,name:"reader")
         web=WKWebView(frame:canvas.bounds,configuration:config)
         super.init()
+        web.alphaValue=0
         web.autoresizingMask=[.width,.height]
         web.navigationDelegate=self
         bridge.host=self
@@ -51,17 +80,22 @@ import WebKit
         web.navigationDelegate=nil;web.stopLoading();web.removeFromSuperview()
     }
 }
+enum ReaderMode:String {case read,write}
 extension Desktop {
-    func openReader(){
+    func openReader(_ mode:ReaderMode?=nil){
         if window==nil {show()}
         guard let canvas,let window,window.attachedSheet==nil else{return}
         if readerHost?.crashed==true {readerHost?.dispose();readerHost=nil}
         if canvas.searching || canvas.detail != nil || canvas.drag != nil {canvas.cancel()}
         if readerHost==nil {readerHost=ReaderHost(self,canvas:canvas)}
+        guard let host=readerHost else{return}
+        if !canvas.reading {host.web.alphaValue=0}
+        if let mode {host.pendingMode=mode}
         canvas.reading=true
-        canvas.timer?.invalidate();canvas.timer=nil
-        readerHost?.web.isHidden=false
-        window.makeFirstResponder(readerHost?.web)
+        canvas.clearSpinners()
+        host.web.isHidden=false
+        window.makeFirstResponder(host.web)
+        host.present()
     }
     func returnToBoard(){
         guard let canvas,canvas.reading else{return}
@@ -104,7 +138,7 @@ final class WorkspaceWindow:NSWindow {
             originalFrame=frame
             orderOut(nil)
             reader?.web.removeFromSuperview()
-            board.timer?.invalidate()
+            board.clearSpinners()
             board.transition?.invalidate()
             minSize = .zero
             // Match the tested pixel size on both 1x and Retina displays.

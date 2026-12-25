@@ -42,11 +42,19 @@ Start the Rust backend in a terminal, then open the app from Finder or another t
 open "$PWD/build/native-0.4/AgentTempo.app"
 ```
 
-The native app connects to the backend on port 4319. Optional Self Tools and online Reader voices depend on locally configured resources. The original browser app is also available via `npm run launch` and uses the same adapter port. Run only one adapter at a time.
+The native app connects to the backend on port 4319. Online Reader voices depend on locally configured resources. The original browser app is also available via `npm run launch` and uses the same adapter port. Run only one adapter at a time.
+
+## Windows projects
+
+Connect to the Windows host in Codex Desktop first. AgentTempo uses the existing SSH alias and needs noninteractive SSH access, SFTP, Windows PowerShell and a working `codex app-server` on that host. For the Windows badge, use an SSH alias containing `windows`.
+
+Hover over a Windows project heading and click + in the app or menu bar. AgentTempo checks the project folder, creates a chat with paginated history, then verifies the saved chat before opening it. The toolbar dot is green when connected, amber while reconnecting and gray when offline. Hover for a text label.
+
+The Mac reads the remote session index and recent log tails over SFTP. A temporary PowerShell watcher signals file changes over SSH and exits when the Mac stops responding.
 
 ## Local data and optional search
 
-Board order, session links, read state, and recovery copies are stored under `~/Library/Application Support/AgentTempo/state/`. Still Reader saves separately under `~/Library/Application Support/AgentTempo/Reader/`. Session refresh and Messages search work locally. macOS banners are optional and silent.
+Board order, session links, read state, and recovery copies are stored under `~/Library/Application Support/AgentTempo/state/`. Still Reader saves separately under `~/Library/Application Support/AgentTempo/Reader/`. Messages search runs locally. The board offers Light and Dark. If you previously selected Eye Comfort or HKUL, the board now opens in Light.
 
 AI search and Deeper search are optional. To enable them, set `OPENAI_API_KEY` in the adapter environment or in the ignored project file `.env.local`. Those searches send the query and selected conversation excerpts to the OpenAI API and use separate API billing. Use Messages search for local-only lookup.
 
