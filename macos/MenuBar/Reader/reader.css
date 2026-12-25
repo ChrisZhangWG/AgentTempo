@@ -113,6 +113,8 @@
 #root .writing-textarea .cm-scroller{font:inherit;line-height:1.78;scrollbar-width:thin;overflow:auto}
 #root .writing-textarea .cm-content{padding:clamp(32px,6vh,70px) 0 38px;caret-color:var(--reader-text);font:inherit}
 #root .writing-textarea .cm-line{padding:0 3px}
+/* The selection canvas is a sibling at z-index 1. Keep glyphs above it. */
+#root .writing-textarea .cm-scroller[data-sage]{z-index:2}
 #root .writing-textarea .cm-scroller[data-sage] ::selection{background:transparent!important;color:inherit!important}
 /* Keep multiline hints out of the empty line's caret geometry in WebKit. */
 #root .writing-textarea .cm-line:has(>.cm-placeholder){position:relative}
@@ -152,3 +154,43 @@ width:4px;height:var(--scroll-thumb,0px);transform:translateY(var(--scroll-offse
 background:var(--reader-text);opacity:0;transition:opacity .22s}
 html.reader-scrolling #root .reader-shell::after{opacity:.35;transition:none}
 @media(prefers-reduced-motion:reduce){#root .reader-shell::after{transition:none}}
+
+
+/* Same 52pt strip and hit targets as BoardCanvas.toolbar, down to the window minimum. */
+#root .reader-shell:not(.immersed){--top:52px}
+#root .chrome{height:52px;padding:1px 16px 0 88px;gap:0;justify-content:flex-start;box-sizing:border-box}
+#root .chrome .brand{display:flex;flex:0 0 115px;position:relative;top:.5px;flex-direction:column;align-items:flex-start;justify-content:center;height:30px}
+#root .chrome .brand b,.chrome .save-label{display:block;padding:0;margin:0;border:0;letter-spacing:0;line-height:15px;font-size:13px;font-weight:600;white-space:nowrap}
+.chrome .save-label{font-size:11.5px;font-weight:400;color:var(--muted)}
+#root .chrome .routes{background:none;border:0;padding:0;gap:8px}
+#root .chrome .routes button{width:64px;height:30px;font-size:13px;font-weight:400;justify-content:flex-start;padding:0 0 0 6px;gap:6px;border-radius:6px;box-shadow:none}
+#root .chrome .routes button:first-child{width:72px;font-weight:600}
+#root .chrome .routes button[aria-pressed=true]{background:color-mix(in srgb,var(--reader-text) 8%,var(--reader-bg))}
+#root .chrome .routes svg,#root .chrome .board-find svg{width:14px;height:14px}
+#root .chrome .board-find{width:36px;height:30px;padding:0;margin-left:6px;border:1px solid var(--line);background:var(--soft)}
+#root .chrome .actions{margin-left:auto}
+@media(max-width:940px){
+  #root .chrome .actions button{padding:0 5px}
+  #root .chrome .actions .palette button{padding:0;width:26px}
+  #root .chrome .actions .palette{margin:0 3px}
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes workspace-in { from { opacity: .8 } to { opacity: 1 } }
+  #root .reader-shell[data-loaded] :is(.reading-column,.writing-column) {
+    animation: workspace-in 90ms cubic-bezier(.22,.75,.25,1);
+  }
+}
+
+#root .chrome .brand b,#root .chrome .routes button:first-child{-webkit-text-stroke:.32px}
+#root .chrome .save-label,#root .chrome .routes button[data-workspace]{-webkit-text-stroke:.2px}
+#root .theme-night .chrome{border-color:#262628}
+#root .theme-night .chrome .routes button{color:#c4c4bf}
+#root .theme-night .chrome .routes button[aria-pressed=true]{color:#ededeb;background:#29292c}
+#root .theme-night .chrome .save-label{color:#9a9a95}
+#root .theme-night .chrome .board-find{color:#c4c4bf;background:#212123;border-color:#262628}
+#root .chrome .board-find:hover{background:var(--hi)}
+#root .chrome .board-find svg,#root .chrome [data-workspace=read] svg{width:16px;height:16px}
+#root .chrome [data-workspace=read] svg{margin:0 -1px}
+/* Keep glyph edges stable when the selected workspace changes. */
+#root .chrome .routes button[data-workspace] svg{color:color-mix(in srgb,var(--reader-text) 75%,var(--reader-bg))}
+#root .chrome .routes button[data-workspace=read] svg{stroke-width:1.9}

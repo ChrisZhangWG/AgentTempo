@@ -7,11 +7,33 @@ import WebKit
     weak var desktop:Desktop?
     var bar=NSSize.zero,controls=[NSRect]()
     var pendingMode:ReaderMode?
-    var ready=false {didSet{applyMode()}}
-    func applyMode(){
-        guard ready,let mode=pendingMode else{return}
+    var ready=false {didSet{if ready {present()}}}
+    private var presentation=0
+
+    // Keep the board visible until the requested workspace has mounted.
+    func present(){
+        guard !web.isHidden else{return}
+        presentation += 1
+        let ticket=presentation
+        guard ready else {
+            // Preserve the host's error message if the bundle cannot load.
+            DispatchQueue.main.asyncAfter(deadline:.now()+2) { [weak self] in
+                guard let self,!ready,presentation==ticket,!web.isHidden else{return}
+                web.alphaValue=1
+            }
+            return
+        }
+        let mode=pendingMode?.rawValue ?? ""
         pendingMode=nil
-        web.evaluateJavaScript("window.selectWorkspace('\(mode.rawValue)')")
+        // The initial document has already mounted and focused its chosen mode.
+        let reveal: () -> Void = { [weak self] in
+            guard let self,presentation==ticket,!web.isHidden else{return}
+            // The toolbar stays still. Only the document fades, inside WebKit.
+            self.web.alphaValue=1
+        }
+        if mode.isEmpty {reveal();return}
+        let status=desktop?.canvas?.saveLabel ?? ""
+        web.callAsyncJavaScript("window.selectWorkspace(mode,status)",arguments:["mode":mode,"status":status],in:nil,in:.page){ _ in reveal() }
     }
     var crashed=false
     init(_ owner:Desktop,canvas:BoardCanvas){
@@ -24,6 +46,7 @@ import WebKit
         config.userContentController.addScriptMessageHandler(bridge,contentWorld:.page,name:"reader")
         web=WKWebView(frame:canvas.bounds,configuration:config)
         super.init()
+        web.alphaValue=0
         web.autoresizingMask=[.width,.height]
         web.navigationDelegate=self
         bridge.host=self
@@ -65,11 +88,14 @@ extension Desktop {
         if readerHost?.crashed==true {readerHost?.dispose();readerHost=nil}
         if canvas.searching || canvas.detail != nil || canvas.drag != nil {canvas.cancel()}
         if readerHost==nil {readerHost=ReaderHost(self,canvas:canvas)}
-        if let mode {readerHost?.pendingMode=mode;readerHost?.applyMode()}
+        guard let host=readerHost else{return}
+        if !canvas.reading {host.web.alphaValue=0}
+        if let mode {host.pendingMode=mode}
         canvas.reading=true
         canvas.clearSpinners()
-        readerHost?.web.isHidden=false
-        window.makeFirstResponder(readerHost?.web)
+        host.web.isHidden=false
+        window.makeFirstResponder(host.web)
+        host.present()
     }
     func returnToBoard(){
         guard let canvas,canvas.reading else{return}

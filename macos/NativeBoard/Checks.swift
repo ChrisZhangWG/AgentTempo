@@ -160,6 +160,18 @@ import SQLite3
         guard let active=window else{throw URLError(.badURL)}
         c.displayIfNeeded()
         guard let button=c.regions.first(where:{$0.1 == .refresh})?.0 else{throw URLError(.badURL)}
+        try await check("Windows status follows Windows hosts and reconnects"){
+            let hosts = ["remote-ssh-discovered:windows-test":true,"remote-ssh-discovered:other":false]
+            return WindowsStatus(connection:"Local · SSH offline",hosts:hosts) == .online &&
+                WindowsStatus(connection:"Reconnecting…",hosts:hosts) == .connecting &&
+                WindowsStatus(connection:"Offline",hosts:hosts) == .offline &&
+                WindowsStatus(connection:"Local · SSH offline",hosts:["windows":false]) == .offline &&
+                WindowsStatus(connection:"Local",hosts:[:]) == .offline
+        }
+        try await check("refresh follows last theme directly"){
+            guard let last=c.regions.first(where:{$0.1 == .theme(1)})?.0 else{return false}
+            return abs(button.minX-last.maxX-8)<0.5 && abs(c.bounds.width-button.maxX-14)<0.5
+        }
         for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
             Gesture.send(active,type,Pt(x:button.midX,y:button.midY))
         }
@@ -198,8 +210,8 @@ import SQLite3
         c.scroll=0;c.needsDisplay=true;c.displayIfNeeded()
         let searchPoint=Pt(x:c.searchButton.midX,y:c.searchButton.midY)
         try await check("compact search and adjacent workspaces"){
-            c.searchButton.width<=40 && c.at(searchPoint) == .find &&
-            c.at(Pt(x:268,y:26)) == .reader && c.at(Pt(x:350,y:26)) == .writer
+            c.searchButton.minX==425 && c.searchButton.width<=40 && c.at(searchPoint) == .find &&
+            c.at(Pt(x:239,y:26)) == .boardTab && c.at(Pt(x:315,y:26)) == .reader && c.at(Pt(x:387,y:26)) == .writer
         }
         Gesture.send(active,.leftMouseDown,searchPoint)
         Gesture.send(active,.leftMouseUp,searchPoint)
@@ -371,8 +383,12 @@ import SQLite3
         try await check("folded indicator"){c.foldSymbol(id)=="chevron.right"}
         try await check("stack and sheet"){c.stacked.contains(id) && c.detail==id}
         c.cancel()
-        for i in 0..<4 {c.setTheme(i);c.displayIfNeeded()}
-        print("PASS four themes")
+        for i in Design.palettes.indices {c.setTheme(i);c.displayIfNeeded()}
+        try await check("only Light and Dark, retired themes use Light"){
+            Design.names == ["Light","Dark"] && Design.palettes.count == 2 &&
+            [0,1,2,3].map(Design.boardTheme) == [0,1,0,0] &&
+            c.regions.compactMap { if case .theme(let i) = $0.1 {return i};return nil } == [0,1]
+        }
         guard let group=model.focus.first(where:{$0.sessions.filter{!$0.pinned}.count>=2}) else {throw URLError(.badURL)}
         do {
             let last=group.sessions.last!
@@ -444,10 +460,6 @@ import SQLite3
         guard await app.checkMenuSearch(row,target,second) else{print("FAIL menu session search");throw URLError(.badURL)}
         print("PASS menu search, query transfer, add, back, reopen and jump")
         try await check("attach existing session"){c.session(target.id,row.id) != nil && second.focus==self.model.focus}
-        model.apply(.alerts("balanced"))
-        try await check("alerts persist"){self.model.mode=="balanced" && second.mode=="balanced"}
-        model.apply(.alerts("quiet"))
-        try await check("quiet"){self.model.mode=="quiet"}
         var opened:URL?
         var boardOpens=[URL]()
         model.openChat={url in opened=url;boardOpens.append(url);return true}

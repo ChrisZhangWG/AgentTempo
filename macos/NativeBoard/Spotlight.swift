@@ -57,7 +57,11 @@ extension Model {
         let current = ChatSpotlight.positions(in: next)
         let first = projects.isEmpty && !hasLoadedProjects
         hasLoadedProjects = true
+        let addedRemote = next.contains { item in
+            item.device.remote && !item.deck && !projects.contains(where:{$0.id==item.id && !$0.deck})
+        }
         projects = next
+        if addedRemote {checkFolders()}
         guard !first else { return }
         menuArrivals.formIntersection(current)
         menuArrivals.formUnion(current.filter { !old.contains($0) })

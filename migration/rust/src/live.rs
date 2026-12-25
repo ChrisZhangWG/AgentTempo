@@ -23,6 +23,7 @@ struct Model {
     app: V,
     updates: V,
     refresh: Option<thread::Thread>,
+    remote_refresh: std::collections::HashMap<String, SyncSender<()>>,
     generation: u64,
     alerts: crate::alerts::Alerts,
     files: Map<String, V>,
@@ -235,6 +236,11 @@ impl Live {
         rx.recv_timeout(Duration::from_secs(45))?;
         crate::host::trim();
         Ok(live)
+    }
+    pub fn refresh_remote(&self, host: &str) {
+        if let Some(tx) = self.model.lock().unwrap().remote_refresh.get(host) {
+            let _ = tx.try_send(());
+        }
     }
     pub fn refresh(&self) {
         if let Some(t) = &self.model.lock().unwrap().refresh {
@@ -603,6 +609,11 @@ fn adapters(root: &Path, model: &Arc<Mutex<Model>>) -> Result<()> {
         thread::spawn(move || {
             let (wake, events) = mpsc::sync_channel(1);
             if !crate::host::shadow() {
+                shared
+                    .lock()
+                    .unwrap()
+                    .remote_refresh
+                    .insert(host.clone(), wake.clone());
                 let alias = host.clone();
                 thread::spawn(move || {
                     let mut delay = 2;
@@ -617,8 +628,23 @@ fn adapters(root: &Path, model: &Arc<Mutex<Model>>) -> Result<()> {
                     }
                 });
             }
+            let mut failures = 0u32;
             loop {
-                let data = remote::fetch(&host).unwrap_or_else(|_| json!("SSH unavailable"));
+                let data = match remote::fetch(&host) {
+                    Ok(snapshot) => {
+                        failures = 0;
+                        snapshot
+                    }
+                    Err(_) => {
+                        failures = failures.saturating_add(1);
+                        if failures == 1 && !crate::host::shadow() {
+                            // Keep the last good state during one short retry.
+                            thread::sleep(Duration::from_millis(350));
+                            continue;
+                        }
+                        json!("SSH unavailable")
+                    }
+                };
                 {
                     let mut m = shared.lock().unwrap();
                     if m.updates[&host] != data {
@@ -638,7 +664,12 @@ fn adapters(root: &Path, model: &Arc<Mutex<Model>>) -> Result<()> {
                 if crate::host::shadow() {
                     break;
                 }
-                if events.recv_timeout(Duration::from_secs(60)).is_ok() {
+                let interval = if failures == 0 {
+                    60
+                } else {
+                    (2u64 << failures.min(5)).min(60)
+                };
+                if events.recv_timeout(Duration::from_secs(interval)).is_ok() {
                     thread::sleep(Duration::from_millis(250));
                     let _ = events.try_recv();
                 }

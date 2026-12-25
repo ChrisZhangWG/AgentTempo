@@ -202,8 +202,6 @@ struct MenuState: Decodable {
         let selectedThreads, dismissedThreads, sessionOrderByWorkstream: [String: [String]]?
         let pinnedSessionKeys: [String: Bool]?
     }
-    struct Notifications: Decodable { let mode:String? }
-    let notifications:Notifications?
     struct Attention: Decodable {
         let archivedThreads: [String: Bool]?
         let unreadSince, completionCursors: [String: Double]?
@@ -310,7 +308,6 @@ enum Change {
     case pin(String, String, Bool)
     case hide(String, Bool)
     case linkRow(String, String, String?)
-    case alerts(String)
     case attach(String,String)
     case moveRow(String,String,String)
     case read(String, Double, unread: Bool = false, expectedSince: Double? = nil)
@@ -379,16 +376,7 @@ final class Service {
         }
         return data
     }
-    func notify(_ endpoint:String,_ object:Object) async throws {
-        guard !Runtime.smoke else{return}
-        var req=request(endpoint)
-        req.httpMethod="POST"
-        req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-        req.httpBody=try JSONSerialization.data(withJSONObject:object)
-        let (_,res)=try await client.data(for:req)
-        guard (res as? HTTPURLResponse)?.statusCode==200 else{throw URLError(.badServerResponse)}
-    }
-    func createSession(project: String, requestID: UUID) async throws -> (link: URL, opened: Bool) {
+    func createSession(project: String, requestID: UUID, host: String? = nil) async throws -> (link: URL, opened: Bool) {
         guard !Runtime.smoke else {throw URLError(.cancelled)}
         for attempt in 0...1 {
             let state = try await get("v1/core/state")
@@ -414,7 +402,10 @@ final class Service {
                         || result["error"] as? String == "Project changed")
             }
             guard let id = result["threadId"] as? String, UUID(uuidString: id) != nil,
-                  let url = URL(string: "codex://threads/\(id)") else { throw URLError(.cannotParseResponse) }
+                  (result["hostId"] as? String) == host,
+                  var link = URLComponents(string: "codex://threads/\(id)") else { throw URLError(.cannotParseResponse) }
+            if let host {link.queryItems = [URLQueryItem(name:"hostId", value:host)]}
+            guard let url=link.url else {throw URLError(.cannotParseResponse)}
             return (url, result["opened"] as? Bool == true)
         }
         throw URLError(.badServerResponse)
@@ -454,11 +445,6 @@ final class Service {
                 var hidden=attention["archivedThreads"] as? Object ?? [:]
                 hidden[id]=nil;attention["archivedThreads"]=hidden
                 state["attention"]=attention;state["overview"]=overview;state["memberships"]=membership
-            case let .alerts(mode):
-                guard var config=state["notifications"] as? Object,
-                      ["quiet","balanced","immediate"].contains(mode) else{throw URLError(.badServerResponse)}
-                config["mode"]=mode
-                state["notifications"]=config
             case let .moveRow(id,source,destination):
                 req = request("v1/core/session-moves")
                 req.httpMethod = "POST"
@@ -931,8 +917,12 @@ final class Service {
         }
     }
 
-    func newChat(_ id: String) {
-        guard creating == nil, availability[id] == "Ready", focus.contains(where: { $0.id == id }) else { return }
+    func chatStatus(_ id:String) -> String {
+        if focus.first(where:{$0.id==id})?.device.offline == true {return "Remote computer offline"}
+        return availability[id] ?? "Checking project…"
+    }
+    func newChat(_ id: String, fromMenu:Bool = false) {
+        guard creating == nil, chatStatus(id) == "Ready", let project=focus.first(where: { $0.id == id }) else { return }
         creating = id
         error = ""
         // Keep the same receipt after a timeout so a retry cannot create a second draft.
@@ -941,14 +931,14 @@ final class Service {
         Task {
             defer { creating = nil;onStatus() }
             do {
-                let launch = try await api.createSession(project: id, requestID: request)
+                let launch = try await api.createSession(project: id, requestID: request, host:project.device.host)
                 refresh()
                 guard launch.opened || openChat(launch.link) else {
                     error = "Chat created. Click + to reopen."
                     return
                 }
                 launchIDs[id] = nil
-                onOpen()
+                if fromMenu && project.device.remote {onMenuChatOpen()} else {onOpen()}
             } catch {
                 if case LaunchError.rejected(let message, let reset) = error {
                     if reset { launchIDs[id] = nil }

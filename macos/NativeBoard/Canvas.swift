@@ -4,7 +4,7 @@ typealias Rect = NSRect
 typealias Pt = NSPoint
 struct Slot {let project:Project;var frame:Rect;let col:Int}
 enum Target:Equatable {
-    case cabinet(String),dot,reader,writer,clearNotice,idle,bar,find,sessions,projects,theme(Int),tools,alerts,refresh,rail,deck,project(String),projectTool(String,String),row(String,String),status(String,String),action(String,String,String),result(String,String?),activity(Activity),locateActivity(Activity),restore(String),dismiss,undo
+    case cabinet(String),dot,boardTab,reader,writer,clearNotice,idle,bar,find,sessions,projects,theme(Int),refresh,rail,deck,project(String),projectTool(String,String),row(String,String),status(String,String),action(String,String,String),result(String,String?),activity(Activity),locateActivity(Activity),restore(String),dismiss,undo
 }
 struct DragItem {
     let id:String, start:Pt, source:Rect
@@ -59,7 +59,7 @@ struct DragItem {
     var library:SessionLibrary?
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
     var carry:CarryView?
-    let searchButton=Rect(x:203,y:11,width:36,height:30)
+    let searchButton=Rect(x:425,y:11,width:36,height:30)
     var searchTag:NSView.ToolTipTag?
     var dotFlight:CarryView?
     var flyingProject:String?
@@ -83,7 +83,7 @@ struct DragItem {
                let values=try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any] {
                 defaults.register(defaults:values)
             }
-            theme = min(3,max(0,defaults.object(forKey:"palette") as? Int ?? 1))
+            theme = Design.boardTheme(defaults.object(forKey:"palette") as? Int ?? 1)
             stacked = Set(defaults.stringArray(forKey:"stacks") ?? [])
             manual = defaults.dictionary(forKey:"lanes") as? [String:Int] ?? [:]
         }
@@ -102,7 +102,7 @@ struct DragItem {
         usedArcs=0
         drawClip = dirtyRect
         lastCounts = model.activeSignals
-        lastToolbar = (model.connection,model.mode,model.feedback)
+        lastToolbar = (model.connection,model.feedback,windowsStatus)
         animateArcs = !reading && !searching && drag==nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         paint(dirtyRect)
         drawClip = nil
@@ -133,7 +133,7 @@ struct DragItem {
     }
     required init?(coder:NSCoder){fatalError()}
     private var lastCounts = [Int]()
-    private var lastToolbar:(String,String,Model.RefreshFeedback)?
+    private var lastToolbar:(String,Model.RefreshFeedback,WindowsStatus)?
     private var drawClip:Rect?
     func sync(){
         historyCache=nil
@@ -143,7 +143,7 @@ struct DragItem {
         let current=focus
         guard !needsDisplay, !deck, !searching, detail==nil, drag==nil, peek==nil,
               notice.isEmpty, slide.isEmpty, current.count==slots.count,
-              lastCounts==model.activeSignals, let lastToolbar, lastToolbar == (model.connection,model.mode,model.feedback)
+              lastCounts==model.activeSignals, let lastToolbar, lastToolbar == (model.connection,model.feedback,windowsStatus)
         else { needsDisplay=true;return }
         // Invalidate only cards whose contents changed. A size or order change
         // can move other cards, so it still takes the normal full layout path.
@@ -288,44 +288,61 @@ struct DragItem {
         text((label ? kind.title+"  ":"")+(count>99 ? "99+":String(count)),r.minX+24,r.midY,r.width-25,11.5,tint,true)
         hit(r,label ? .activity(kind):.locateActivity(kind))
     }
+    var saveLabel:String {
+        model.connection.contains("Offline") ? "Offline" : model.connection.contains("Reconnect") ? "Reconnecting…" : "Saved on this Mac"
+    }
+    var windowsStatus: WindowsStatus {
+        WindowsStatus(connection:model.connection,hosts:model.index?.online ?? [:])
+    }
+    var windowsFrame: Rect {
+        let refreshWidth: CGFloat = bounds.width >= 1138 ? 110 : 38
+        return Rect(x:bounds.width-14-refreshWidth-62-36,y:14,width:24,height:24)
+    }
     func toolbar(){
         let w=bounds.width
         box(Rect(x:0,y:0,width:w,height:52),panel);box(Rect(x:0,y:51,width:w,height:1),line)
         hit(Rect(x:0,y:0,width:w,height:52),.bar)
         text("AgentTempo",88,19,110,13,ink,true)
-        text(model.connection.contains("Offline") ? "Offline" : model.connection.contains("Reconnect") ? "Reconnecting…" : "Saved on this Mac",88,34,115,11.5,muted)
-        let right:CGFloat=model.mode=="quiet" ? 465:495
-        let full=w-right>=900
-        let start=w-(full ? right:255)
+        text(saveLabel,88,34,111,11.5,muted)
+        let full=w>=1138
+        let refreshWidth:CGFloat=full ? 110:38
+        let start=windowsFrame.maxX+12
         let over=searchButton.contains(pointer) && drag==nil
         box(searchButton,over ? selected:hover,7,line)
         icon("magnifyingglass",searchButton.midX,searchButton.midY,over ? ink:secondary,14)
         hit(searchButton,.find)
-        let read=Rect(x:searchButton.maxX+7,y:11,width:78,height:30)
-        control(read,.reader,"book","Read",13)
-        box(Rect(x:read.maxX,y:18,width:1,height:16),line)
-        control(read.offsetBy(dx:82,dy:0),.writer,"square.and.pencil","Write",13)
-        var chipX = read.maxX + 92
+        // Keep the three workspace hit areas aligned with Reader's .routes.
+        // The longer Board label gets 8 extra points. Match the visible
+        // text-to-icon gaps, including the inset of the Search glyph.
+        let boardTab=Rect(x:203,y:11,width:72,height:30)
+        let readTab=Rect(x:boardTab.maxX+8,y:11,width:64,height:30)
+        box(boardTab,selected,6)
+        icon("square.grid.2x2",216,26,ink,12)
+        text("Board",229,26,46,13,ink,true)
+        hit(boardTab,.boardTab)
+        control(readTab,.reader,"book","Read",13)
+        control(readTab.offsetBy(dx:72,dy:0),.writer,"pencil","Write",13)
+        var chipX = searchButton.maxX + 9
         for kind in Activity.toolbar {
             let count = model.count(kind)
             let width:CGFloat=count>9 ? 54:43
-            guard count > 0, chipX+width < start-22 else { continue }
+            guard count > 0, chipX+width < windowsFrame.minX-5 else { continue }
             activityChip(kind,count,Rect(x:chipX,y:13,width:width,height:26))
             chipX += width+5
         }
-        box(Rect(x:start-20,y:23,width:7,height:7),model.connection.hasPrefix("Local") && !model.connection.contains("offline") ? green:orange,4)
-        box(Rect(x:start,y:12,width:108,height:28),hover,8,line)
-        for (i,sym) in ["sun.max","moon","leaf","book"].enumerated(){
+        let win=windowsFrame, status=windowsStatus
+        drawIcon(ProjectDevice.windowsLogo,win.minX+11.5,win.minY+11.5,status == .offline ? muted:secondary)
+        let light=Rect(x:win.minX+15,y:win.minY+15,width:7,height:7)
+        box(light.insetBy(dx:-1.5,dy:-1.5),panel,5)
+        box(light,status == .online ? green : status == .connecting ? orange : quiet,3.5)
+        box(Rect(x:start,y:12,width:56,height:28),hover,8,line)
+        for (i,sym) in ["sun.max","moon"].enumerated(){
             let a=Rect(x:start+2+CGFloat(i)*26,y:14,width:26,height:24)
             if theme==i || a.contains(pointer){box(a,theme==i ? panel:selected,6)}
             icon(sym,a.midX,26,theme==i ? ink:quiet,11);hit(a,.theme(i))
         }
-        var x=start+114
-        for (i,(sym,title,width)) in [("command","Self Tools  ↗",112),("circle.circle","Alerts · "+model.alertName,model.mode=="quiet" ? 115:145),(model.refreshButton.display.icon,model.refreshButton.display.title,110)].enumerated(){
-            let length=full ? CGFloat(width):38
-            control(Rect(x:x,y:11,width:length,height:30),[Target.tools,.alerts,.refresh][i],sym,full ? title:"",11)
-            x+=length
-        }
+        let refresh=model.refreshButton.display
+        control(Rect(x:start+62,y:11,width:refreshWidth,height:30),.refresh,refresh.icon,full ? refresh.title:"",11)
     }
     func age(_ s:Session)->String{
         if let t=ages[s.id]{return t}

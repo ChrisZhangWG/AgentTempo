@@ -7,9 +7,7 @@ import AppKit
     var canvas:BoardCanvas?
     var isOpen:Bool{window != nil}
     init(model:Model){self.model=model}
-    let alerts=AlertRouter()
     func sync(){
-        alerts.update(model)
         canvas?.sync()
         if !model.error.isEmpty && canvas?.notice != model.error {canvas?.toast(model.error)}
     }
@@ -39,7 +37,7 @@ import AppKit
         if canvas?.reading==true{window?.makeFirstResponder(readerHost?.web)}else{window?.makeFirstResponder(canvas)}
         if Runtime.smoke {
             DispatchQueue.main.asyncAfter(deadline:.now()+3) { [self] in
-                print("SMOKE",model.projects.count,canvas?.slots.count ?? -1,model.connection,model.mode,canvas?.theme ?? -1,canvas?.stacked.count ?? -1)
+                print("SMOKE",model.projects.count,canvas?.slots.count ?? -1,model.connection,canvas?.theme ?? -1,canvas?.stacked.count ?? -1)
                 if let c=canvas,let path=ProcessInfo.processInfo.environment["AT_CHECK_IMAGE"],
                    let bitmap=c.bitmapImageRepForCachingDisplay(in:c.bounds) {
                     c.cacheDisplay(in:c.bounds,to:bitmap)

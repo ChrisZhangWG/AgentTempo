@@ -4,26 +4,37 @@
 const send = (action,value="")=>window.webkit.messageHandlers.reader.postMessage({action,value})
 let page
 addEventListener("at-board",()=>send("board"))
-window.selectWorkspace=mode=>page?.contentDocument.querySelector('button[data-workspace="'+mode+'"]')?.click()
+window.selectWorkspace=(mode,status)=>{
+  const doc=page?.contentDocument
+  const target=mode && doc?.querySelector('button[data-workspace="'+mode+'"]')
+  const label=doc?.querySelector(".save-label")
+  if(label && status)label.textContent=status
+  if(target && target.getAttribute("aria-pressed")!=="true")target.click()
+  else doc?.querySelector(".workspace-write .cm-content")?.focus({preventScroll:true})
+}
 window.suspend=()=>page?.contentWindow.dispatchEvent(new Event("at-suspend"))
 window.safe=()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true}))
 async function start(){
   try{
-    const {html,data}=await send("load")
+    const {html,data,mode,status}=await send("load")
     window.readerSeed=data
     page=document.createElement("iframe")
     page.title="Still Reader"
+    page.name=mode
     page.srcdoc=html
     page.onload=()=>{
       const doc=page.contentDocument
       const ready=()=>{
-        if(!doc.querySelector(".reader-shell"))return
+        if(!doc.querySelector(".reader-shell[data-loaded]"))return
         observer.disconnect()
         document.getElementById("status")?.remove()
+        doc.querySelector(".workspace-write .cm-content")?.focus({preventScroll:true})
+        const label=doc.querySelector(".save-label")
+        if(label)label.textContent=status
         send("ready")
       }
       const observer=new MutationObserver(ready)
-      observer.observe(doc.body,{childList:true,subtree:true})
+      observer.observe(doc.body,{childList:true,subtree:true,attributeFilter:["data-loaded"]})
       ready()
       let last=""
       function geometry(){
@@ -33,10 +44,32 @@ async function start(){
         const value=JSON.stringify([[innerWidth,Math.min(80,bar.getBoundingClientRect().bottom)],...buttons.map(r=>[r.x,r.y,r.width,r.height])])
         if(value!==last){last=value;send("geometry",value)}
       }
-      geometry()
-      new MutationObserver(geometry).observe(doc.getElementById("root"),{childList:true,subtree:true,attributeFilter:["class"]})
-      page.contentWindow.addEventListener("resize",geometry)
-      doc.addEventListener("transitionend",geometry)
+      // Editor mutations (typing, syntax highlighting, scrolling) cannot move
+      // the fixed toolbar. Observe its controls and actual layout changes only.
+      let queued=false
+      function schedule(){
+        if(queued)return
+        queued=true
+        page.contentWindow.requestAnimationFrame(()=>{queued=false;geometry()})
+      }
+      function watchHeader(){
+        const bar=doc.querySelector(".chrome")
+        if(!bar)return false
+        geometry()
+        const observer=new MutationObserver(schedule)
+        observer.observe(bar,{childList:true,subtree:true,attributeFilter:["class","style"]})
+        const size=new ResizeObserver(schedule)
+        size.observe(bar)
+        for(const group of bar.children)size.observe(group)
+        bar.addEventListener("transitionend",schedule)
+        page.contentWindow.addEventListener("resize",schedule)
+        doc.fonts.addEventListener("loadingdone",schedule)
+        return true
+      }
+      if(!watchHeader()){
+        const mount=new MutationObserver(()=>{if(watchHeader())mount.disconnect()})
+        mount.observe(doc.body,{childList:true,subtree:true})
+      }
     }
     document.body.append(page)
   }catch(e){document.getElementById("status").textContent="Reader could not load. Press ⌘1 to return to Board."}

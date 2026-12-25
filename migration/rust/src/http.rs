@@ -245,7 +245,11 @@ pub fn serve(dir: &Path) -> Result<()> {
                     result["writeToken"] = json!(token);
                 }
                 if code == 200 && (path == "/api/v1/core/sessions" || result["imported"] == true) {
-                    live.refresh();
+                    if let Some(host) = result["hostId"].as_str() {
+                        live.refresh_remote(host)
+                    } else {
+                        live.refresh()
+                    }
                     let s = &result["state"];
 
                     let mut event =

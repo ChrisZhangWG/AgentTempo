@@ -14,6 +14,8 @@ See what’s running, what needs your input, and which results are ready to read
 
 ### Keep track of parallel work
 
+- Choose Light for a softer, off-white board or Dark for a low-light workspace.
+- Open a Windows project and use + on the board or in the menu bar to start a Codex chat on that computer. The Windows icon shows its connection status.
 - Drag a project toward Dot at the bottom of the board. The drawer grows as the card approaches. Release it there to store the project in On Deck.
 - Press ⌘F to find projects and sessions together. Double-click a stored project to bring it back. Press ⇧⌘F to search session history.
 - Click a status count to reveal matching sessions on the board. Drag chats to reorder them in the board or menu bar.
@@ -22,6 +24,6 @@ See what’s running, what needs your input, and which results are ready to read
 
 ### What stays on your Mac
 
-The board and Messages search work locally. Optional AI search and Deeper search send your query and selected conversation excerpts to the OpenAI API and incur separate charges.
+AgentTempo stores your board on your Mac. Messages search runs locally. Windows projects use your configured SSH connection. Chats created there stay on the Windows computer. Optional AI search and Deeper search send your query and selected conversation excerpts to the OpenAI API and incur separate charges.
 
 *Screenshots use sample data.*

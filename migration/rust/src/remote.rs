@@ -249,10 +249,22 @@ pub fn fetch(host: &str) -> Result<V> {
         .ok_or_else(|| "Remote metadata unavailable".into())
 }
 pub fn watch(host: &str, mut notify: impl FnMut(&str) -> Result<()>) -> Result<()> {
-    let mut c=Managed(ssh(host,false)?.arg(r#"powershell.exe -NoProfile -NonInteractive -Command '$w=New-Object System.IO.FileSystemWatcher (Join-Path $HOME ".codex/sessions"),"rollout-*.jsonl"; $w.IncludeSubdirectories=$true; $w.EnableRaisingEvents=$true; Write-Output "ready"; $e=[Console]::In.ReadLineAsync(); while (!$e.IsCompleted) { $r=$w.WaitForChanged([IO.WatcherChangeTypes]::All,2000); if (!$r.TimedOut) { Write-Output "changed" } }'"#).spawn()?);
+    // Windows PowerShell wraps Console.In in SyncTextReader. Its ReadLineAsync
+    // blocks until SSH closes stdin, so the watcher used to stop after "ready".
+    let script = include_str!("remote-watch.ps1");
+    let command = format!(
+        "powershell.exe -NoProfile -NonInteractive -Command '{}'",
+        script.replace(char::from(39), "'\\''")
+    );
+    let mut c = Managed(ssh(host, false)?.arg(command).spawn()?);
     for line in BufReader::new(c.0.stdout.take().unwrap()).lines() {
         let s = line?;
-        if s == "ready" || s == "changed" {
+        if s == "ping" {
+            c.0.stdin
+                .as_mut()
+                .ok_or("Missing watcher input")?
+                .write_all(b"ok\n")?;
+        } else if s == "ready" || s == "changed" {
             notify(&s)?;
         }
     }
@@ -314,4 +326,60 @@ mod tests {
         assert_eq!(last["projects"], first["projects"]);
         assert_eq!(last["threads"][0]["remoteOffline"], true);
     }
+}
+
+// Resolve only saved Windows roots and the same registered child IDs used by Catalog.
+// The request supplies a board ID, never an SSH alias or command.
+pub struct LaunchTarget {
+    pub host: String,
+    pub cwd: String,
+    pub child: bool,
+}
+pub fn launch_target(reg: &V, id: &str, root: &str) -> Option<LaunchTarget> {
+    use sha2::{Digest, Sha256};
+    let id = id.strip_prefix("codex-project-")?;
+    for parent in projects(reg) {
+        let host = string(&parent, "hostId");
+        let base = string(&parent, "root");
+        let path = string(&parent, "remotePath");
+        if alias(host).is_err()
+            || !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || path.get(1..3) != Some(":/")
+        {
+            continue;
+        }
+        let child = root != base;
+        let cwd = if !child && id == string(&parent, "id") {
+            path.to_string()
+        } else if child && id == format!("ssh-folder-{:x}", Sha256::digest(root.as_bytes())) {
+            let Some(rel) = root.strip_prefix(&format!("{base}/")) else {
+                continue;
+            };
+            if rel.split('/').any(|v| {
+                v.is_empty()
+                    || v.ends_with(['.', ' '])
+                    || v.contains([':', '\\'])
+                    || v.chars().any(char::is_control)
+            }) {
+                continue;
+            }
+            format!("{path}/{rel}")
+        } else {
+            continue;
+        };
+        return Some(LaunchTarget {
+            host: host.to_owned(),
+            cwd: cwd.replace('/', "\\"),
+            child,
+        });
+    }
+    None
+}
+pub fn codex(host: &str) -> Result<Command> {
+    let mut cmd = ssh(host, false)?;
+    cmd.arg("codex app-server --listen stdio://");
+    Ok(cmd)
+}
+pub fn same_windows_path(a: &str, b: &str) -> bool {
+    norm(a).to_lowercase() == norm(b).to_lowercase()
 }

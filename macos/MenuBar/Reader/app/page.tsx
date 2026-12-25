@@ -91,11 +91,11 @@ function markClass(types: MarkType[]) {
   ].filter(Boolean).join(" ");
 }
 
-const paths={...{board:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',book:'M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5Q16 3 12 6v15',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6',pen:'M4 16 17 3q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM15 5l4 4',copy:'M9 9h12v12H9zM5 15H3V3h12v2',sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1 1m14 14 1 1M4 20l1-1M19 5l1-1',moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',leaf:'M6 18C0 4 15 6 21 3c-2 5 0 20-15 15ZM3 21l11-11',expand:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',exit:'M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',done:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12l3 3 5-6',run:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2'},trash:'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7',paste:'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h5',comment:'M20 11V4H3v15l5-5h4M18 14v8m-4-4h8',notes:'M5 3h14v18H5zM3 7h4m-4 5h4m-4 5h4M10 8h5m-5 4h4'}
+const paths={...{board:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',book:'M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5Q16 3 12 6v15',doc:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h6',pen:'M4 18 16 6l1 1L5 19zM18 4l1-1 1 1-1 1zM3 21l1-2 1 1z',copy:'M6 16H5.5A2.5 2.5 0 0 1 3 13.5v-8A2.5 2.5 0 0 1 5.5 3h8A2.5 2.5 0 0 1 16 5.5V6M11 8h7a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3Z',sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1 1m14 14 1 1M4 20l1-1M19 5l1-1',moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',leaf:'M6 18C0 4 15 6 21 3c-2 5 0 20-15 15ZM3 21l11-11',expand:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',exit:'M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',done:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12l3 3 5-6',run:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2'},trash:'M3 6h18M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6M5.5 6l.8 13a2 2 0 0 0 2 2h7.4a2 2 0 0 0 2-2l.8-13M10 10v7m4-7v7',paste:'M8.5 5H7a2.5 2.5 0 0 0-2.5 2.5V19A2.5 2.5 0 0 0 7 21.5h10a2.5 2.5 0 0 0 2.5-2.5V7.5A2.5 2.5 0 0 0 17 5h-1.5M10.5 2.5h3a2 2 0 0 1 0 4h-3a2 2 0 0 1 0-4ZM9 12h6m-6 4h4',comment:'M8 18l-4.5 3 1-5A8 8 0 0 1 3 11C3 6.5 6.8 3 12 3s9 3.5 9 8-3.8 8-9 8a10 10 0 0 1-4-1ZM9 11h6m-3-3v6',notes:'M7 3h10a2.5 2.5 0 0 1 2.5 2.5v13A2.5 2.5 0 0 1 17 21H7a2.5 2.5 0 0 1-2.5-2.5v-13A2.5 2.5 0 0 1 7 3ZM8.5 3v18M12 8h4m-4 4h3'}
 function Icon({name}: {name: keyof typeof paths}){return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]}/></svg>}
 export default function Home() {
   const [text, setText] = useState("");
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("read");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(()=>window.name==="write" ? "write" : "read");
   const [writingText, setWritingText] = useState("");
   const [writingFeedback, setWritingFeedback] = useState("");
   const [writingCopied, setWritingCopied] = useState(false);
@@ -141,7 +141,7 @@ export default function Home() {
       : null,
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const draft = store.getItem(STORAGE_KEY) ?? "";
     const writingDraft = store.getItem(WRITING_STORAGE_KEY) ?? "";
     const savedPrefs = store.getItem(PREFS_KEY);
@@ -211,7 +211,10 @@ export default function Home() {
     if (pasteFeedbackTimerRef.current !== null) window.clearTimeout(pasteFeedbackTimerRef.current);
   }, []);
 
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  // Do not parse a large reading draft on a direct launch into Write.
+  const [readOpened, setReadOpened] = useState(workspaceMode === "read");
+  const readingSource = readOpened || workspaceMode === "read" ? text : "";
+  const blocks = useMemo(() => parseMarkdownBlocks(readingSource), [readingSource]);
   const paragraphs = useMemo(() => blocks.map((block) => block.text), [blocks]);
 
   useEffect(() => {
@@ -348,12 +351,11 @@ export default function Home() {
   function switchWorkspaceMode(mode: WorkspaceMode) {
     if (mode !== "read") speech.stop();
     closeAnnotationEditor();
+    if (mode === "read") setReadOpened(true);
     setWorkspaceMode(mode);
     setAnnotationOpen(false); annotationOpenRef.current=false;
     setWritingFeedback("");
-    requestAnimationFrame(() => {
-      (mode === "write" ? writerRef : pasteButtonRef).current?.focus();
-    });
+
   }
 
   async function copyWriting() {
@@ -1250,11 +1252,21 @@ export default function Home() {
     if(next==="board"){ speech.stop(); parent.dispatchEvent(new Event("at-board")); return }
     switchWorkspaceMode(next)
     setPendingSelection(null);setVoiceSettingsOpen(false);setControlsOpen(false)
-    requestAnimationFrame(()=>{
-      if(next==="write" && writerRef.current)writerRef.current.scrollDOM.scrollTop=pos.current.write
-      window.scrollTo(0,next==="write"?0:pos.current[next])
-    })
   }
+  // Restore focus and scroll together before the new content paints.
+  const previousMode=useRef(workspaceMode)
+  useLayoutEffect(()=>{
+    if(previousMode.current===workspaceMode)return
+    previousMode.current=workspaceMode
+    if(workspaceMode==="write"){
+      writerRef.current?.focus()
+      if(writerRef.current)writerRef.current.scrollDOM.scrollTop=pos.current.write
+      window.scrollTo(0,0)
+    }else{
+      pasteButtonRef.current?.focus({preventScroll:true})
+      window.scrollTo(0,pos.current.read)
+    }
+  },[workspaceMode])
   useEffect(()=>{
     const stop=()=>cancelResize(true)
     function keys(e:KeyboardEvent){
@@ -1275,14 +1287,15 @@ export default function Home() {
   useEffect(()=>{if(hydrated&&!resizing)store.setItem('still-reader-measures-v2',JSON.stringify(widths))},[widths,hydrated,resizing])
   const themes=<div className="palette">{(["paper","linen","night"] as const).map((t,i)=><button key={t} title={t} aria-label={t+" theme"} aria-pressed={theme===t} onClick={()=>setTheme(t)}><Icon name={(["sun","leaf","moon"] as const)[i]}/></button>)}</div>
   return (
-    <main style={{"--span":(rightPanel && widths.read===null ? Math.min(88,3400*size/Math.max(1,viewport-Math.min(385,Math.max(315,viewport*.28)))) : width)+"%"} as CSSProperties} className={`reader-shell theme-${board?'night':theme} font-${fontStyle} workspace-${board?'board':workspaceMode} ${rightPanel?'with-notes':''} ${pendingSelection?'has-selection':''} ${immersiveMode?'immersed':''} ${resizing?'sizing':''}`}>
+    <main data-loaded={hydrated ? "true" : undefined} style={{"--span":(rightPanel && widths.read===null ? Math.min(88,3400*size/Math.max(1,viewport-Math.min(385,Math.max(315,viewport*.28)))) : width)+"%"} as CSSProperties} className={`reader-shell theme-${board?'night':theme} font-${fontStyle} workspace-${board?'board':workspaceMode} ${rightPanel?'with-notes':''} ${pendingSelection?'has-selection':''} ${immersiveMode?'immersed':''} ${resizing?'sizing':''}`}>
       <header className="chrome">
-        <div className="brand"><span className="lights"/><b>AgentTempo</b><div className="routes">
-          <button aria-pressed={board} onClick={()=>navigate("board")} title="Board · ⌘1"><Icon name="board"/>Board</button>
-          <button aria-pressed={!board} onClick={()=>navigate(workspaceMode)} title="Reader · ⌘2"><Icon name="book"/>Reader</button>
-        </div></div>
+        <div className="brand"><b>AgentTempo</b><small className="save-label" /></div>
         <>
-        <nav className="modes">{(["read","write"] as const).map(m=><button key={m} data-workspace={m} aria-pressed={m===workspaceMode} onClick={()=>navigate(m)}><Icon name={m==="read"?"book":"pen"}/>{m==="read"?"Read":"Write"}</button>)}</nav>
+        <nav className="routes" aria-label="Workspace">
+          <button onClick={()=>navigate("board")} title="Board · ⌘1"><Icon name="board"/>Board</button>
+          {(["read","write"] as const).map(m=><button key={m} data-workspace={m} aria-pressed={m===workspaceMode} onClick={()=>navigate(m)}><Icon name={m==="read"?"book":"pen"}/>{m==="read"?"Read":"Write"}</button>)}
+        </nav>
+        <button className="board-find" aria-label="Search projects and sessions" title="Search projects and sessions · ⌘F" onClick={()=>{speech.stop();void native("find")}}><Icon name="search"/></button>
         <div className="actions">
           {writing?<><button onClick={()=>{setWritingText(undo);setUndo(writingText)}} disabled={!writingText&&!undo}>{undo?"Undo":"Clear"}</button>
           <button className="solid" onClick={copyWriting} disabled={!writingText.trim()}><Icon name="copy"/>{writingCopied?"Copied":"Copy prompt"}</button></>:<>
@@ -1324,7 +1337,7 @@ export default function Home() {
       </article>
       </>}
 
-      {workspaceMode === "write" && <section className="writing-column" style={{ "--writer-size": `${writerFontSize}px` } as React.CSSProperties} aria-label="Prompt writing workspace">
+      {hydrated && workspaceMode === "write" && <section className="writing-column" style={{ "--writer-size": `${writerFontSize}px` } as React.CSSProperties} aria-label="Prompt writing workspace">
         <WriteEditor source={sourceMode} editor={writerRef} value={writingText} copy={copyWriting}
           change={value=>{setUndo("");setWritingText(value)}}/>
         <footer className="writing-footer">

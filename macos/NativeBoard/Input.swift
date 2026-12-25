@@ -63,7 +63,7 @@ extension BoardCanvas {
     }
     func showProject(_ id:String){detail=id;hiddenOnly=false;detailScroll=0;peek=nil;needsDisplay=true}
     func setTheme(_ value:Int){
-        theme=value;window?.appearance=NSAppearance(named:theme==1 ? .darkAqua:.aqua)
+        theme=Design.boardTheme(value);window?.appearance=NSAppearance(named:theme==1 ? .darkAqua:.aqua)
         if !Runtime.isolated{defaults.set(theme,forKey:"palette")}
         needsDisplay=true
     }
@@ -71,8 +71,9 @@ extension BoardCanvas {
         let pt=convert(e.locationInWindow,from:nil)
         guard drag==nil else{return}
         let prior=pointer;pointer=pt
-        if at(prior) != at(pt) {
-            if case let .project(id) = at(pt) { toolTip = project(id)?.device.hint }
+        if at(prior) != at(pt) || windowsFrame.contains(prior) != windowsFrame.contains(pt) {
+            if windowsFrame.contains(pt), at(pt) == .bar { toolTip = "Windows · " + windowsStatus.rawValue }
+            else if case let .project(id) = at(pt) { toolTip = project(id)?.device.hint }
             else { toolTip = nil }
         }
         if !searching && detail==nil {
@@ -273,10 +274,9 @@ extension BoardCanvas {
         case .clearNotice:notice="";undo=nil
         case .undo:let work=undo;notice="";undo=nil;work?()
         case .refresh:model.manualRefresh();model.checkFolders()
-        case .alerts:chooseAlerts()
+        case .boardTab:if searching {cancel()}
         case .reader:openReader?(.read)
         case .writer:openReader?(.write)
-        case .tools:Runtime.tools()
         case .theme(let i):setTheme(i)
         case .locateActivity(let kind):locateActivity(kind)
         case .activity(let kind):
@@ -309,8 +309,9 @@ extension BoardCanvas {
                 if isFolded(id){stacked.remove(id)}else{stacked.insert(id)};revealed.remove(id)
                 if !Runtime.isolated{defaults.set(Array(stacked),forKey:"stacks")};peek=nil
             case "plus.bubble":
-                if model.availability[id]=="Ready" {model.newChat(id)}
-                else {toast("New Chat unavailable for this project")}
+                let status=model.chatStatus(id)
+                if status=="Ready" {model.newChat(id)}
+                else {model.checkFolders();toast(status)}
             case "hidden":hiddenOnly.toggle();detailScroll=0
             default:showProject(id)
             }

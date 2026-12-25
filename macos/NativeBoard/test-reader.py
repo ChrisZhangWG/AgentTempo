@@ -7,6 +7,8 @@ try:
   val=cmd(q)
   print(q[:24],val,flush=True)
   assert val[0]==result
+ def verify_navigation():
+  require('js:let a=[...d.querySelectorAll(".routes button,.board-find")].map(b=>b.getBoundingClientRect());return d.querySelector(".chrome").offsetHeight===52&&a.length===4&&a.every((r,i)=>r.x===[203,283,355,425][i]&&r.width===[72,64,64,36][i]&&r.y===11&&r.height===30)&&d.querySelector(".actions").getBoundingClientRect().x>=461')
  def snap(label):
   ids=[proc.pid,server.pid,*sorted(web()-prev)]
   values=[round(sample(pid)[0],2) for pid in ids]
@@ -16,15 +18,19 @@ try:
  assert not store.exists()
  store.parent.mkdir(exist_ok=True)
  draft="### 1. 必须完成\n\n- First **item**\n- 中文测试\n- [x] Checked"
- store.write_text(json.dumps({'still-reader-draft':'Testing the integrated Reader.\n\n第二段，测试朗读。\n\nLast paragraph.','still-reader-writing-draft':draft}))
+ store.write_text(json.dumps({'still-reader-draft':'Testing the integrated Reader.\n\n第二段，测试朗读。\n\nLast paragraph.','still-reader-writing-draft':draft,'still-reader-preferences':json.dumps({'theme':'night'})}))
  prev=web()
  wait(2);snap('idle')
  cmd('board');wait(1);snap('board')
  require('write','true');wait(.75)
+ require('js:return w.name==="write" && !!d.querySelector(".workspace-write.theme-night[data-loaded]") && d.activeElement.matches(".cm-content")')
+ verify_navigation()
+ print("PASS direct Write launch with saved theme and keyboard focus")
  require('js:return d.querySelector(".md-h3")?.textContent==="1. 必须完成"&&d.querySelectorAll(".md-item").length===3&&d.querySelector(".md-StrongEmphasis")?.textContent==="item"')
  require('back','true')
  require('read','true');wait();snap('read')
  assert int(cmd("active")[1])>3
+ verify_navigation()
  require('js:let s=w.getSelection(),r=d.createRange();r.selectNodeContents(d.querySelector(".sentence"));s.removeAllRanges();s.addRange(r);return !s.isCollapsed')
  wait()
  require('js:let c=d.querySelector("#sage-layer");return !!c&&c.width>0&&c.width<w.innerWidth*w.devicePixelRatio&&c.height>0')

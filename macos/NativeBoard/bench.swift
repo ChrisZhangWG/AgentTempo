@@ -36,7 +36,8 @@ import WebKit
             case "drag":
                 await Gesture.run(window!)
                 print("RESULT",String(data:try! JSONSerialization.data(withJSONObject:Gesture.samples),encoding:.utf8)!)
-            case "photo":
+            case "light-photo","photo":
+                if cmd=="light-photo" {canvas?.setTheme(0);canvas?.displayIfNeeded()}
                 guard let c=canvas,let rep=c.bitmapImageRepForCachingDisplay(in:c.bounds) else{print("RESULT failed");break}
                 c.cacheDisplay(in:c.bounds,to:rep)
                 try! rep.representation(using:.png,properties:[:])!.write(to:Bundle.main.bundleURL.appendingPathComponent("board.png"))

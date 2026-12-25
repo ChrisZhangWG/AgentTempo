@@ -621,13 +621,13 @@ struct Card: View {
             .help(project.deck ? "Drag to Focus" : "Click to collapse or expand · Drag to reorder or move to On Deck")
             .overlay(alignment: .trailing) {
                 if showNewChat {
-                    let status = model.availability[project.id]
+                    let status = model.chatStatus(project.id)
                     let enabled = status == "Ready" && model.creating == nil
                     let label = model.creating != nil ? "Creating session…" :
-                        (enabled ? "New chat in " + project.name : status ?? "Checking project…")
+                        (enabled ? "New chat in " + project.name : status)
                     Button {
                         if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 { return }
-                        model.newChat(project.id)
+                        model.newChat(project.id,fromMenu:true)
                     } label: {
                         Image(systemName: model.creating == project.id ? "ellipsis" : "plus")
                     }
