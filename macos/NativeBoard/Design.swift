@@ -4,6 +4,33 @@ extension NSColor {
         self.init(srgbRed: CGFloat(hex >> 16)/255,green: CGFloat((hex >> 8)&255)/255,blue: CGFloat(hex&255)/255,alpha:1)
     }
 }
+extension ProjectDevice {
+    // A template keeps the four square panes crisp and inherits the offline tint.
+    private static let windowsLogo: NSImage = {
+        let image = NSImage(size: NSSize(width: 13, height: 13), flipped: false) { _ in
+            NSColor.black.setFill()
+            for x in [0, 7] {
+                for y in [0, 7] {
+                    NSRect(x: x, y: y, width: 6, height: 6).fill()
+                }
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
+    private static let desktop = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: "Remote")
+        ?? NSImage(size: NSSize(width: 13, height: 13))
+    private static let appleLogo = NSImage(systemSymbolName: "apple.logo", accessibilityDescription: "Mac")?
+        .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) ?? desktop
+
+    var logo: NSImage {
+        if isWindows { return Self.windowsLogo }
+        return remote ? Self.desktop : Self.appleLogo
+    }
+}
+
 enum Design {
     static let radius:CGFloat = 12, control:CGFloat = 6, gap:CGFloat = 14, header:CGFloat = 38, row:CGFloat = 59
     static let names=["Light","Dark","Eye comfort","HKUL"]
@@ -20,6 +47,16 @@ enum Design {
         let words=name.split{$0.isWhitespace || "_-./".contains($0)}
         if let c=name.first,c.isLetter && !c.isASCII {return String(c)}
         return (words.count>1 ? words.prefix(2).map{String($0.prefix(1))}.joined():String(name.prefix(2))).uppercased()
+    }
+    /// Named view of one palette row, so sheets can use the board's colours
+    /// without repeating index numbers.
+    struct Palette {
+        let canvas,surface,subtle,text,body,muted,faint,line,hover,pressed,accent,good,warn:NSColor
+    }
+    static func palette(_ theme:Int)->Palette {
+        let c=palettes[max(0,min(palettes.count-1,theme))]
+        return Palette(canvas:c[0],surface:c[1],subtle:c[2],text:c[3],body:c[4],muted:c[5],faint:c[6],
+                       line:c[7],hover:c[8],pressed:c[9],accent:c[10],good:c[11],warn:c[12])
     }
     static func font(_ size:CGFloat,_ bold:Bool=false)->NSFont {
         NSFont(descriptor:menuFonts[bold ? 1:0],size:size) ?? .systemFont(ofSize:size,weight:bold ? .semibold:.regular)

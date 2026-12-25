@@ -79,7 +79,7 @@ pub(crate) fn set_item(map: &mut V, key: &str, item: &str, add: bool) {
         map[key] = V::Array(ids)
     }
 }
-fn member(s: &V, p: &str, t: &str) -> bool {
+pub(crate) fn member(s: &V, p: &str, t: &str) -> bool {
     let contains = |a: &V, k: &str| a.as_array().is_some_and(|a| a.iter().any(|i| i == k));
     s["memberships"]["primaryAssignments"][t] == p
         || contains(&s["memberships"]["manual"][t], p)
@@ -137,8 +137,10 @@ fn apply(old: &V, op: &str, b: &V) -> Option<V> {
             v = crate::normalize::state(&b["state"]);
             // Full board saves may contain stale React snapshots. Only the
             // completion watcher and explicit read-state route own these maps.
-            for k in ["completionCursors", "unreadSince"] {
-                v["attention"][k] = old["attention"][k].clone();
+            for k in ["completionCursors", "unreadSince", "activationCursors"] {
+                if !old["attention"][k].is_null() {
+                    v["attention"][k] = old["attention"][k].clone();
+                }
             }
             for k in ["createdAt", "updatedAt", "revision"] {
                 v[k] = old[k].clone()
@@ -469,9 +471,31 @@ pub fn completion_floor(root: &Path) -> Result<u64> {
     Ok(fs::read_to_string(path)?.trim().parse()?)
 }
 
+pub fn activation_floor(root: &Path) -> Result<u64> {
+    if crate::host::shadow() {
+        return Ok(u64::MAX);
+    }
+    let path = root.join("activation-cutover-ms");
+    if !path.try_exists()? {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        atomic(&path, now.to_string().as_bytes(), false)?;
+    }
+    Ok(fs::read_to_string(path)?.trim().parse()?)
+}
+
+pub fn archived_activation_floor(root: &Path) -> Result<u64> {
+    let path = root.join("archived-activation-cutover-ms");
+    if !path.try_exists()? {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        atomic(&path, now.to_string().as_bytes(), false)?;
+    }
+    Ok(fs::read_to_string(path)?.trim().parse()?)
+}
+
 pub fn completions(
     root: &Path,
     pending: &std::collections::HashMap<String, u64>,
+    turns: &mut crate::activation::Turns,
 ) -> Result<Option<V>> {
     let lock = File::open(root)?;
     lock.lock()?;
@@ -487,12 +511,21 @@ pub fn completions(
         a["unreadSince"][id] = json!(at);
         ids.push(id);
     }
-    if ids.is_empty() {
+    let mut retry = std::collections::BTreeMap::new();
+    for (id, v) in &turns.pending {
+        if let Err(e) = crate::activation::apply(root, &mut next, id, v) {
+            eprintln!("Activation lookup deferred: {e}");
+            retry.insert(id.clone(), v.clone());
+        }
+    }
+    if next == old {
+        turns.pending = retry;
         return Ok(None);
     }
     let now =
         time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
     let saved = save(root, bytes, old, next, &now, false)?;
+    turns.pending = retry;
     Ok(Some(
         json!({"type":"state","revision":saved["revision"],"updatedAt":now,"completed":ids}),
     ))

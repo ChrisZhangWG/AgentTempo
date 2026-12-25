@@ -142,7 +142,7 @@ fn lifecycle(b: &[u8], partial: bool) -> V {
     }
     V::Array(events)
 }
-fn rows(db: &rusqlite::Connection) -> Result<Vec<V>> {
+fn rows(db: &rusqlite::Connection) -> Result<(Vec<V>, Vec<V>)> {
     db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;")?;
     let mut stmt=db.prepare("SELECT id,name,title,preview,cwd,project_id,source,recency_at,rollout_path,attached_thread_parent_id FROM threads WHERE archived=0 ORDER BY recency_at DESC LIMIT 5000")?;
     let mut rows = vec![];
@@ -172,9 +172,17 @@ fn rows(db: &rusqlite::Connection) -> Result<Vec<V>> {
         }
         rows.push(v)
     }
-    Ok(rows)
+    // Older hosts have threads but no project registry.
+    let mut folders = Vec::new();
+    if let Ok(mut roots) = db.prepare("SELECT p.name,r.path FROM projects p JOIN project_roots r ON r.project_id=p.id ORDER BY p.name,r.position") {
+        let records = roots.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+        for (name,path) in records.flatten() {
+            folders.push(json!({"name":name,"path":path}));
+        }
+    }
+    Ok((rows, folders))
 }
-fn metadata(mut data: Vec<u8>, wal: Vec<u8>) -> Result<Vec<V>> {
+fn metadata(mut data: Vec<u8>, wal: Vec<u8>) -> Result<(Vec<V>, Vec<V>)> {
     use rusqlite::Connection;
     if data.len() < 100 || !data.starts_with(b"SQLite format 3\0") {
         return Err("Not a database".into());
@@ -227,7 +235,7 @@ pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
     if w.stat(db)? != Some(before) || w.stat(wal)? != tail {
         return Err("Remote snapshot changed".into());
     }
-    let mut all = metadata(data, journal)?;
+    let (mut all, folders) = metadata(data, journal)?;
     let mut cache = HashMap::new();
     for row in &mut all {
         let path = row
@@ -269,7 +277,7 @@ pub fn fetch(host: &str, input: ChildStdin, output: ChildStdout) -> Result<V> {
     let mut old = LAST.lock().unwrap();
     old.retain(|(h, _), _| h != host);
     old.extend(cache);
-    Ok(V::Array(all))
+    Ok(json!({"threads":all,"folders":folders}))
 }
 
 #[cfg(test)]
@@ -287,7 +295,7 @@ mod tests {
         );
         drop(db);
         std::fs::remove_dir_all(dir)?;
-        assert_eq!(snapshot?[0]["id"], "abc");
+        assert_eq!(snapshot?.0[0]["id"], "abc");
         Ok(())
     }
 }

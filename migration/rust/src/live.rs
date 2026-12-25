@@ -14,7 +14,9 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 #[derive(Default)]
 struct Model {
+    names: Arc<std::collections::HashMap<String, String>>,
     weekly: Option<(i64, u8, i64)>,
+    turns: crate::activation::Turns,
     floor: u64,
     pending: std::collections::HashMap<String, u64>,
     listeners: Vec<SyncSender<String>>,
@@ -40,6 +42,83 @@ fn fixture(path: &Path, empty: V) -> Result<V> {
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
+// Newer clients write project changes to SQLite before the legacy JSON export.
+// Read just the catalog keys, retaining JSON fallback for older installations.
+fn project_registry(base: &Path) -> Result<V> {
+    let mut registry = fixture(&base.join(".codex-global-state.json"), json!({}))?;
+    if let Ok(Some(db)) = crate::activation::open(base, ".codex-global-state.sqlite") {
+        if let Ok(mut query) = db.prepare("SELECT key,value FROM settings WHERE key IN ('local-projects','project-order','thread-project-assignments')") {
+            let records = query.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+            for (key, raw) in records.flatten() {
+                if let Ok(value) = serde_json::from_str::<V>(&raw) {
+                    if (key == "project-order" && value.is_array()) || (key != "project-order" && value.is_object()) {
+                        registry[key] = value;
+                    }
+                }
+            }
+        }
+    }
+    Ok(registry)
+}
+
+// ChatGPT conversations are not Codex rollouts. Only include explicitly saved
+// title links when the current project still has the same ChatGPT backing.
+fn add_chat_links(root: &Path, registry: &V, threads: &mut Vec<V>) {
+    let Ok(links) = fixture(&root.join("chatgpt-links.json"), V::Null) else {
+        return;
+    };
+    for link in views::rows(&links) {
+        let (Some(id), Some(project), Some(title), Some(backing)) = (
+            link["id"].as_str(),
+            link["projectId"].as_str(),
+            link["title"].as_str(),
+            link["chatGptProjectId"].as_str(),
+        ) else {
+            continue;
+        };
+        let item = &registry["local-projects"][project];
+        if !crate::sessions::uuid(id)
+            || title.trim().is_empty()
+            || backing.is_empty()
+            || item["chatGptBacking"]["projectId"] != backing
+            || threads.iter().any(|row| row["id"] == id)
+        {
+            continue;
+        }
+        threads.push(
+            json!({"id":id,"name":title,"state":"chatgpt","currentTask":"ChatGPT",
+            "projectId":project,"cwd":item["rootPaths"][0],"recencyAt":link["updatedAt"]}),
+        );
+    }
+}
+
+// Codex appends title changes independently of the chat rollout. Read only
+// on index events, ignoring incomplete writes and never following symlinks.
+fn read_names(path: &Path) -> std::io::Result<std::collections::HashMap<String, String>> {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let mut names = std::collections::HashMap::new();
+    if !file.metadata()?.is_file() {
+        return Ok(names);
+    }
+    for line in BufReader::new(file).split(b'\n') {
+        let Ok(row) = serde_json::from_slice::<V>(&line?) else {
+            continue;
+        };
+        if let (Some(id), Some(name)) = (row["id"].as_str(), row["thread_name"].as_str()) {
+            let name = name.trim();
+            if id.len() == 36 && !name.is_empty() {
+                names.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+    Ok(names)
+}
+
 impl Live {
     pub fn start(root: &Path) -> Result<Self> {
         let live = Self {
@@ -54,6 +133,10 @@ impl Live {
             return Err("Fixture escaped home".into());
         }
         live.model.lock().unwrap().floor = store::completion_floor(root)?;
+        live.model.lock().unwrap().turns.floor = store::activation_floor(root)?;
+        if !crate::host::shadow() {
+            store::archived_activation_floor(root)?;
+        }
         let mut retained = views::retained(&store::read(root)?.1);
         let home = root.to_owned();
         let shared = live.model.clone();
@@ -67,8 +150,10 @@ impl Live {
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let mut ready = false;
+            let names_path = dir.with_file_name("session_index.jsonl");
             let _ = watch::observe(
                 &dir,
+                Some(&names_path),
                 || {
                     flush(&home, &mut shared.lock().unwrap());
                     if let Ok((_, state)) = store::read(&home) {
@@ -77,6 +162,18 @@ impl Live {
                     retained.clone()
                 },
                 |v| {
+                    if v["namesChanged"] == true {
+                        if let Ok(names) = read_names(&names_path) {
+                            let mut model = shared.lock().unwrap();
+                            if *model.names != names {
+                                model.names = Arc::new(names);
+                                if ready {
+                                    changed(&mut model);
+                                }
+                            }
+                        }
+                        return;
+                    }
                     if v["ready"] == true {
                         flush(&home, &mut shared.lock().unwrap());
                         ready = true;
@@ -91,6 +188,8 @@ impl Live {
                         if model.files.get(p).is_none_or(|old| {
                             old["id"] != v["id"]
                                 || old["latestTaskCompletedAt"] != v["latestTaskCompletedAt"]
+                                || old["latestUserMessageAt"] != v["latestUserMessageAt"]
+                                || old["delegatedAt"] != v["delegatedAt"]
                         }) {
                             observe_completion(&mut model, v);
                             if ready {
@@ -111,9 +210,10 @@ impl Live {
                                 serde_json::from_value::<(i64, u8, i64)>(raw)
                             {
                                 if model.weekly.is_none_or(|old| at > old.0) {
-                                    quota_changed = model
-                                        .weekly
-                                        .is_none_or(|old| (old.1, old.2) != (left, reset));
+                                    quota_changed = model.weekly.is_none_or(|old| {
+                                        (old.1, old.2) != (left, reset)
+                                            || (left == 0 && at / 60000 != old.0 / 60000)
+                                    });
                                     model.weekly = Some((at, left, reset));
                                 }
                             }
@@ -174,6 +274,9 @@ impl Live {
         let generation = self.model.lock().unwrap().generation;
         let files = [
             "core-v1.json",
+            "chatgpt-links.json",
+            ".codex/.codex-global-state.sqlite",
+            ".codex/.codex-global-state.sqlite-wal",
             ".codex/.codex-global-state.json",
             ".codex/app.json",
             ".codex/remote.json",
@@ -196,7 +299,7 @@ impl Live {
     }
     pub fn snapshot(&self, state: &V, extra: &[String]) -> Result<V> {
         let base = crate::host::home(&self.root).join(".codex");
-        let registry = fixture(&base.join(".codex-global-state.json"), json!({}))?;
+        let registry = project_registry(&base)?;
         let mut keep = views::retained(state);
         keep.extend_from_slice(extra);
         let app = if crate::host::active() {
@@ -219,12 +322,13 @@ impl Live {
         } else {
             fixture(&base.join("remote.json"), json!({}))?
         };
-        let (mut files, remote, weekly) = {
+        let (mut files, remote, weekly, names) = {
             let mut m = self.model.lock().unwrap();
             (
                 m.files.clone(),
                 m.catalog.merge(&registry, &updates),
                 m.weekly,
+                m.names.clone(),
             )
         };
         if (!crate::host::active() || !extra.is_empty()) && files.len() >= 100 {
@@ -242,9 +346,21 @@ impl Live {
             drop(present);
             watch::supplement(&base.join("sessions"), &missing, &mut files)?;
         }
+        let quota =
+            weekly.map(|(at, remaining, reset)| json!({"remaining":remaining,"resetsAt":reset,"observedAt":at / 1000}));
         let (mut threads, count) =
             views::merge(files.into_iter().map(|(_, v)| v), &app, &remote, &keep);
+        for row in &mut threads {
+            if row["hostId"].is_null() {
+                if let Some(name) = row["id"].as_str().and_then(|id| names.get(id)) {
+                    if name != "New session" && row["name"] != *name {
+                        row["name"] = json!(name);
+                    }
+                }
+            }
+        }
         let projects = views::projects(&registry, &remote, &threads);
+        add_chat_links(&self.root, &registry, &mut threads);
         let mut hidden = std::collections::HashSet::new();
         let receipts = self.root.join("session-launches");
         if receipts.is_dir() && receipts.canonicalize()?.starts_with(&self.root) {
@@ -281,12 +397,11 @@ impl Live {
         if let Some(error) = app.get("error") {
             app_info["error"] = error.clone()
         }
-        let quota = weekly.map(|(_, remaining, reset)| json!({"remaining":remaining,"resetsAt":reset}));
-        Ok(
-            json!({"codexWeekly":quota,"generatedAt":OffsetDateTime::now_utc().format(&Rfc3339)?,"threads":threads,"counts":counts,"projects":projects,"projectsAuthoritative":registry["local-projects"].is_object(),
+        let mut result = json!({"codexWeekly":quota,"generatedAt":OffsetDateTime::now_utc().format(&Rfc3339)?,"threads":null,"counts":counts,"projects":projects,"projectsAuthoritative":registry["local-projects"].is_object(),
  "sources":{"remote":remote["sources"],"appServer":app_info,"jsonl":{"ok":true,"count":count}},
- "config":{"newProjectRoot":crate::host::home(&self.root).join("Documents/codex projects/New project")}}),
-        )
+ "config":{"newProjectRoot":crate::host::home(&self.root).join("Documents/codex projects/New project")}});
+        result["threads"] = V::Array(threads);
+        Ok(result)
     }
 }
 
@@ -334,14 +449,19 @@ impl Live {
     pub fn project(&self, id: &str) -> Result<V> {
         use rusqlite::{params, Connection, OpenFlags};
         let base = crate::host::home(&self.root).join(".codex");
-        let reg = fixture(&base.join(".codex-global-state.json"), json!({}))?;
-        if let Some(project) = views::rows(&reg["remote-projects"]).find(|p| p["id"] == id) {
+        let reg = project_registry(&base)?;
+        if id.starts_with("ssh-folder-")
+            || views::rows(&reg["remote-projects"]).any(|p| p["id"] == id)
+        {
             let updates = if crate::host::active() {
                 self.model.lock().unwrap().updates.clone()
             } else {
                 fixture(&base.join("remote.json"), json!({}))?
             };
             let remote = self.model.lock().unwrap().catalog.merge(&reg, &updates);
+            let project = views::rows(&remote["projects"])
+                .find(|p| p["id"] == id)
+                .ok_or("Missing remote project")?;
             if !views::rows(&remote["sources"])
                 .any(|s| s["hostId"] == project["hostId"] && s["ok"] == true)
             {
@@ -409,11 +529,15 @@ impl Live {
                 .unwrap_or_default();
             threads.push(json!({"id":tid,"name":row.get::<_,String>(1)?,"currentTask":row.get::<_,Option<String>>(2)?,"cwd":cwd,"projectId":id,"latestMessageAt":latest,"recencyAt":row.get::<_,i64>(6)?,"state":"stale","reason":"Thread is stored but not loaded in this App Server"}));
         }
+        let mut links = Vec::new();
+        add_chat_links(&self.root, &reg, &mut links);
+        threads.extend(links.into_iter().filter(|t| t["projectId"] == id));
         Ok(json!({"threads":threads}))
     }
 }
 
 fn observe_completion(m: &mut Model, v: &V) {
+    m.turns.observe(v);
     let (Some(id), Some(at)) = (v["id"].as_str(), v["latestTaskCompletedAt"].as_u64()) else {
         return;
     };
@@ -424,10 +548,10 @@ fn observe_completion(m: &mut Model, v: &V) {
     *entry = (*entry).max(at);
 }
 fn flush(root: &Path, m: &mut Model) {
-    if m.pending.is_empty() {
+    if m.pending.is_empty() && m.turns.pending.is_empty() {
         return;
     }
-    match store::completions(root, &m.pending) {
+    match store::completions(root, &m.pending, &mut m.turns) {
         Ok(event) => {
             m.pending.clear();
             if let Some(event) = event {
@@ -619,5 +743,45 @@ mod signals {
             change[key] = json!("different");
             assert!(visible_change(&old, &change));
         }
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    #[test]
+    fn sqlite_project_with_only_a_chatgpt_link() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("at-project-{}", std::process::id()));
+        fs::create_dir(&base)?;
+        let path = base.join(".codex-global-state.json");
+        fs::write(&path, br#"{"local-projects":{}}"#)?;
+        let db = rusqlite::Connection::open(base.join(".codex-global-state.sqlite"))?;
+        db.execute_batch("CREATE TABLE settings(key TEXT,value TEXT)")?;
+        let projects = json!({"p":{"name":"示例项目","rootPaths":["/tmp/resume"],"chatGptBacking":{"projectId":"g-p-one"}}});
+        db.execute(
+            "INSERT INTO settings VALUES ('local-projects',?1)",
+            [projects.to_string()],
+        )?;
+        let reg = project_registry(&base)?;
+        let link = json!({"id":"11111111-1111-4111-8111-111111111111","title":"示例会话","projectId":"p","chatGptProjectId":"g-p-one"});
+        fs::write(base.join("chatgpt-links.json"), json!([link]).to_string())?;
+        let mut chats = vec![];
+        add_chat_links(&base, &reg, &mut chats);
+        let folders = views::projects(&reg, &V::Null, &chats);
+        let mut delta = views::BoardDelta::default();
+        let response = delta.response(
+            "",
+            json!({"threads":chats,"projects":folders}),
+            json!({}),
+            b"",
+        );
+        assert_eq!(response["folders"][0]["name"], "示例项目");
+        assert_eq!(response["threads"][0]["state"], "chatgpt");
+        let mut mismatch = vec![];
+        add_chat_links(&base, &json!({}), &mut mismatch);
+        assert!(mismatch.is_empty());
+        drop(db);
+        fs::remove_dir_all(&base)?;
+        Ok(())
     }
 }

@@ -4,6 +4,7 @@
 const send = (action,value="")=>window.webkit.messageHandlers.reader.postMessage({action,value})
 let page
 addEventListener("at-board",()=>send("board"))
+window.selectWorkspace=mode=>page?.contentDocument.querySelector('button[data-workspace="'+mode+'"]')?.click()
 window.suspend=()=>page?.contentWindow.dispatchEvent(new Event("at-suspend"))
 window.safe=()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true}))
 async function start(){

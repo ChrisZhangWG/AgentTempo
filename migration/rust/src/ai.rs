@@ -29,6 +29,16 @@ fn config(k: &str, default: &str) -> String {
     }
     default.to_owned()
 }
+// Never forward provider messages, credentials, or raw response bodies to the UI.
+#[derive(Debug)]
+struct ApiFailure(&'static str);
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ApiFailure {}
+
 // Send the key and request through stdin only. Disable .curlrc and redirects.
 fn request(
     base: &str,
@@ -70,11 +80,19 @@ fn request(
     let reply = p.wait_with_output()?;
     write?;
     if !reply.status.success() {
-        return Err("Network failure".into());
+        return Err(ApiFailure("network").into());
     }
     let v: V = serde_json::from_slice(&reply.stdout)?;
     if !v["error"].is_null() || v["status"].as_str().is_some_and(|s| s != "completed") {
-        return Err("Service error".into());
+        let reason = match v["error"]["code"].as_str() {
+            Some(
+                "credit_balance_exhausted" | "insufficient_quota" | "billing_hard_limit_reached",
+            ) => "quota",
+            Some("rate_limit_exceeded") => "rate",
+            Some("invalid_api_key") => "auth",
+            _ => "provider",
+        };
+        return Err(ApiFailure(reason).into());
     }
     let mut text = String::new();
     for part in views::rows(&v["output"])
@@ -97,6 +115,27 @@ struct Ranking {
     passages: HashMap<String, Vec<(String, f64)>>,
 }
 impl Ranking {
+    // Reuse indexed matches on failure. Never expose archive paths or claim AI ranking.
+    fn fallback(&self, err: Box<dyn std::error::Error>) -> Result<(u16, V)> {
+        let reason = err
+            .downcast_ref::<ApiFailure>()
+            .map(|e| e.0)
+            .unwrap_or("provider");
+        let rows: Vec<V> = self
+            .items
+            .iter()
+            .take(30)
+            .map(|item| {
+                json!({
+                    "id":item["id"],"title":item["title"],"snippet":item["snippet"]
+                })
+            })
+            .collect();
+        Ok((
+            200,
+            json!({"searchedBy":"local","fallbackReason":reason,"results":rows}),
+        ))
+    }
     fn add(&mut self, items: Vec<V>, exclude: &HashSet<&str>) {
         let items = items
             .into_iter()
@@ -170,7 +209,7 @@ pub fn run(home: &Path, root: &Path, b: &V, test: bool) -> Result<(u16, V)> {
     let expanded = rank.items.len() < 3 || mode == "deep";
     let mut expansion = V::Null;
     if expanded {
-        let (plan, usage) = request(
+        let (plan, usage) = match request(
             &base,
             &key,
             &model,
@@ -178,7 +217,10 @@ pub fn run(home: &Path, root: &Path, b: &V, test: bool) -> Result<(u16, V)> {
             EXPAND,
             json!({"type":"object","additionalProperties":false,"required":["queries"],"properties":{"queries":{"type":"array","items":{"type":"string"}}}}),
             json!({"query":q}),
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(err) => return rank.fallback(err),
+        };
         expansion = usage;
         let mut seen = HashSet::from([q.to_lowercase()]);
         for s in views::rows(&plan["queries"])
@@ -205,7 +247,7 @@ pub fn run(home: &Path, root: &Path, b: &V, test: bool) -> Result<(u16, V)> {
     let (answer, usage) = if candidates.is_empty() {
         (json!({}), V::Null)
     } else {
-        request(
+        match request(
             &base,
             &key,
             &model,
@@ -213,7 +255,10 @@ pub fn run(home: &Path, root: &Path, b: &V, test: bool) -> Result<(u16, V)> {
             RANK,
             serde_json::from_str(SCHEMA)?,
             json!({"query":q,"candidates":candidates}),
-        )?
+        ) {
+            Ok(value) => value,
+            Err(err) => return rank.fallback(err),
+        }
     };
     let mut results = vec![];
     let mut seen = HashSet::new();

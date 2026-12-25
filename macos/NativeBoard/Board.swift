@@ -16,7 +16,15 @@ struct Session: Identifiable, Equatable {
     let unreadSince: Double?
     var unread: Bool { unreadSince != nil }
 
+    var openLabel: String { state == "chatgpt" ? "Open in ChatGPT" : "Open in Codex" }
+
+    static func chatLink(_ id: String) -> URL? {
+        guard UUID(uuidString: id) != nil else { return nil }
+        return URL(string: "https://chatgpt.com/c/\(id)")
+    }
+
     var link: URL? {
+        if state == "chatgpt" { return Self.chatLink(id) }
         guard UUID(uuidString: id) != nil else { return nil }
         var url = URLComponents(string: "codex://threads/\(id)")
         if let host { url?.queryItems = [URLQueryItem(name: "hostId", value: host)] }
@@ -24,25 +32,106 @@ struct Session: Identifiable, Equatable {
     }
 }
 
+struct ProjectDevice: Hashable, Identifiable {
+    var host: String? = nil
+    var offline = false
+    var id: String { host ?? "local" }
+    var remote: Bool { host != nil }
+    var alias: String { id.replacingOccurrences(of: "remote-ssh-discovered:", with: "") }
+    var name: String {
+        guard remote else { return "Mac" }
+        return isWindows ? "Windows" : alias
+    }
+    var isWindows: Bool { remote && alias.localizedCaseInsensitiveContains("windows") }
+    var label: String { name + (offline ? " · Offline" : "") }
+    var hint: String { remote ? label + " · " + alias : label }
+
+    init(root: String = "", online: [String:Bool] = [:]) {
+        guard root.hasPrefix("ssh://"),
+              let host = root.dropFirst(6).split(separator: "/").first?.removingPercentEncoding else { return }
+        self.host = host
+        offline = online[host] != true
+    }
+}
+
+struct DeviceGroup: Identifiable {
+    let device: ProjectDevice
+    let projects: [Project]
+    var id: String { device.id }
+
+    static func groups(_ projects: [Project]) -> [DeviceGroup] {
+        Dictionary(grouping: projects, by: \.device).map { DeviceGroup(device: $0.key, projects: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.device.remote != rhs.device.remote { return lhs.device.remote }
+                return lhs.id < rhs.id
+            }
+    }
+}
+
+struct CatalogFolder: Decodable, Equatable {
+    let id, name, root: String
+    var key: String { "codex-project-" + id }
+
+    // Merely browsing the catalog must never change board state.
+    func register(in state: inout Object, sessions: [String]) throws {
+        guard var work = state["workstreams"] as? Object,
+              var items = work["items"] as? [Object],
+              var roots = work["projectRoots"] as? [String:String],
+              var overview = state["overview"] as? Object,
+              var lanes = overview["projectLanes"] as? [String:String],
+              var selected = overview["selectedThreads"] as? [String:[String]],
+              var order = overview["projectOrderIds"] as? [String] else { throw URLError(.cannotParseResponse) }
+        if items.contains(where: { $0["id"] as? String == key }) { return }
+        guard !roots.values.contains(root), items.count < 1000 else { throw URLError(.cannotWriteToFile) }
+        items.append(["id":key,"title":name,"subtitle":root])
+        roots[key] = root
+        work["items"] = items
+        work["projectRoots"] = roots
+        lanes[key] = "on-deck"
+        selected[key] = sessions
+        order.append(key)
+        overview["projectLanes"] = lanes
+        overview["selectedThreads"] = selected
+        overview["projectOrderIds"] = order
+        state["overview"] = overview
+        state["workstreams"] = work
+    }
+}
+
 struct Project: Identifiable, Equatable {
     let id: String
     let name: String
     let deck: Bool
-    let sessions: [Session]
+    var sessions: [Session]
     var rank: Int = 0
-}
+    var device = ProjectDevice()
+    var discovery: CatalogFolder? = nil
 
-struct CodexWeekly: Decodable, Equatable {
-    let remaining: Int
-    let resetsAt: TimeInterval
-    var reset: Date { Date(timeIntervalSince1970: resetsAt) }
-    func valid(at date: Date) -> Bool {
-        (0...100).contains(remaining) && reset > date && reset.timeIntervalSince(date) <= 604801
+    var stackTop: Session? {
+        sessions.first { $0.pinned } ?? sessions.first { $0.state == "waiting" }
+            ?? sessions.first { $0.unread } ?? sessions.first { $0.state == "running" }
+            ?? sessions.first
     }
 }
 
 // Decode only the fields needed by the menu. State changes can reuse this
 // compact index, including sessions newly linked from the full board.
+struct CodexWeekly: Decodable, Equatable {
+    let remaining: Int
+    let resetsAt: TimeInterval
+    let observedAt: TimeInterval?
+    // Early resets leave no local event until Codex reports usage again.
+    var expires: Date {
+        guard remaining == 0 else { return reset }
+        guard let observedAt else { return .distantPast }
+        return min(reset, Date(timeIntervalSince1970: observedAt + 900))
+    }
+    var reset: Date { Date(timeIntervalSince1970: resetsAt) }
+    func valid(at date: Date) -> Bool {
+        (0...100).contains(remaining) && expires > date && reset.timeIntervalSince(date) <= 604801
+    }
+}
+
 struct MenuIndex: Decodable {
     let codexWeekly: CodexWeekly?
     struct Row: Decodable {
@@ -51,19 +140,52 @@ struct MenuIndex: Decodable {
         let latestTaskCompletedAt, latestMessageAt, nativeActivityAt, recencyAt: Double?
     }
     private struct Source: Decodable {
-        struct Remote: Decodable { let ok: Bool? }
+        struct Remote: Decodable { let hostId: String?; let ok: Bool? }
         let remote: [Remote]?
     }
-    private enum Keys: CodingKey { case threads, sources, codexWeekly }
-    let rows: [String: Row]
+    private enum Keys: CodingKey { case threads, sources, codexWeekly, folders }
+    var rows: [String: Row]
+    let online: [String:Bool]
+    let folders: [CatalogFolder]
     let connection: String
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: Keys.self)
         codexWeekly = try? data.decode(CodexWeekly.self, forKey: .codexWeekly)
-        let list = try data.decodeIfPresent([Row].self, forKey: .threads) ?? []
-        rows = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        // Decode straight into the live lookup without a second array of row tuples.
+        rows = [:]
+        if data.contains(.threads), try !data.decodeNil(forKey: .threads) {
+            var threads = try data.nestedUnkeyedContainer(forKey: .threads)
+            rows.reserveCapacity(threads.count ?? 0)
+            while !threads.isAtEnd {
+                let row = try threads.decode(Row.self)
+                rows[row.id] = row
+            }
+        }
         let remote = try data.decodeIfPresent(Source.self, forKey: .sources)?.remote ?? []
+        folders = try data.decodeIfPresent([CatalogFolder].self, forKey: .folders) ?? []
+        online = remote.reduce(into: [:]) { statuses, source in
+            if let id = source.hostId { statuses[id] = source.ok == true }
+        }
         connection = remote.isEmpty ? "Local" : remote.allSatisfy { $0.ok == true } ? "Local + SSH" : "Local · SSH offline"
+    }
+}
+
+// Older services return the normal full session list without a baseline.
+// Decode it once and fall back to the original state request in that case.
+private struct BoardUpdate: Decodable {
+    let index: MenuIndex
+    let baseline: String?
+    let delta: Bool
+    let removed: [String]
+    let state: MenuState?
+    enum Keys: CodingKey { case baseline, delta, removed, state }
+    init(from decoder: Decoder) throws {
+        index = try MenuIndex(from: decoder)
+        let data = try decoder.container(keyedBy: Keys.self)
+        baseline = try data.decodeIfPresent(String.self, forKey: .baseline)
+        delta = try data.decodeIfPresent(Bool.self, forKey: .delta) ?? false
+        removed = try data.decodeIfPresent([String].self, forKey: .removed) ?? []
+        state = try data.decodeIfPresent(MenuState.self, forKey: .state)
     }
 }
 
@@ -86,6 +208,16 @@ struct MenuState: Decodable {
         let archivedThreads: [String: Bool]?
         let unreadSince, completionCursors: [String: Double]?
     }
+    struct Memberships:Decodable {
+        let primaryAssignments:[String:String]?
+        let manual:[String:[String]]?
+    }
+    struct Timeline:Decodable {
+        struct Item:Decodable {let workstreamId:String?;let sessionIds:[String]?}
+        let tasks:[Item]?
+    }
+    let memberships:Memberships?
+    let timeline:Timeline?
     let workstreams: Workstreams
     let overview: Overview
     let attention: Attention
@@ -96,7 +228,13 @@ struct Board {
     let remote: String
     static func parse(_ state: MenuState, _ index: MenuIndex) -> Board {
         let overview = state.overview
-        let items = state.workstreams.items
+        var items = state.workstreams.items
+        let roots = state.workstreams.projectRoots ?? [:]
+        var discovered = [String:CatalogFolder]()
+        for folder in index.folders where !items.contains(where: { $0.id == folder.key }) && !roots.values.contains(folder.root) {
+            discovered[folder.key] = folder
+            items.append(.init(id: folder.key, title: folder.name))
+        }
         var rank = [String: Int]()
         for (i, id) in (overview.projectOrderIds ?? []).enumerated() where rank[id] == nil { rank[id] = i }
         let lanes = overview.projectLanes ?? [:]
@@ -108,10 +246,24 @@ struct Board {
         let pins = overview.pinnedSessionKeys ?? [:]
         let sorting = overview.sessionOrderByWorkstream ?? [:]
         let threads = index.rows
+        let assigned = Set(selected.values.joined())
+        let candidates = Dictionary(grouping: threads.values.filter {
+            guard let id = $0.projectId else { return false }
+            return discovered["codex-project-" + id] != nil && !assigned.contains($0.id) && archived[$0.id] != true
+        }, by: { $0.projectId ?? "" })
         var projects = [Project]()
         for (tone,item) in items.enumerated() {
             let key = item.id, title = item.title
-            let chosen = selected[key] ?? []
+            let folder = discovered[key]
+            let device = ProjectDevice(root: folder?.root ?? roots[key] ?? "", online: index.online)
+            var chosen = selected[key] ?? []
+            if let folder {
+                // Offer a short preview. Explicit board assignments always win.
+                chosen = (candidates[folder.id] ?? []).filter { $0.hostId == device.host }.sorted {
+                    if $0.recencyAt == $1.recencyAt { return $0.id < $1.id }
+                    return ($0.recencyAt ?? 0) > ($1.recencyAt ?? 0)
+                }.prefix(3).map(\.id)
+            }
             var remaining = Set(chosen).subtracting(dismissed[key] ?? [])
             var sessions = [Session]()
             for id in (sorting[key] ?? []) + chosen {
@@ -126,9 +278,9 @@ struct Board {
                     completed: t.latestTaskCompletedAt ?? (unread[id] == nil ? nil : state.attention.completionCursors?[id]) ?? 0, task: task,
                     pinned: pins[key + ":" + id] == true, unreadSince: unread[id]))
             }
-            let deck = stored.contains(key) || ["on-deck","onDeck"].contains(lanes[key] ?? "")
+            let deck = folder != nil || stored.contains(key) || ["on-deck","onDeck"].contains(lanes[key] ?? "")
             projects.append(Project(id: key, name: title, deck: deck,
-                sessions: sessions.sorted { $0.pinned && !$1.pinned }, rank: tone))
+                sessions: sessions.sorted { $0.pinned && !$1.pinned }, rank: tone, device: device, discovery: folder))
         }
         projects.sort { (rank[$0.id] ?? Int.max) < (rank[$1.id] ?? Int.max) }
         return Board(projects: projects, remote: index.connection)
@@ -137,15 +289,13 @@ struct Board {
 }
 
 extension Project {
-    var onBoard: Project { Project(id: id, name: name, deck: false, sessions: sessions, rank: rank) }
+    var onBoard: Project { Project(id: id, name: name, deck: false, sessions: sessions, rank: rank, device: device, discovery: discovery) }
 
-    func matching(_ query: String) -> Project? {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if term.isEmpty { return deck ? nil : self }
-        if name.localizedCaseInsensitiveContains(term) { return self }
-        let matches = sessions.filter { $0.name.localizedCaseInsensitiveContains(term) }
+    func matching(_ find: QuickFind) -> Project? {
+        if find.projectMatch(self) { return self }
+        let matches = sessions.filter { find.matches($0, in: self) }
         if matches.isEmpty { return nil }
-        return Project(id: id, name: name, deck: deck, sessions: matches, rank: rank)
+        return Project(id: id, name: name, deck: deck, sessions: matches, rank: rank, device: device, discovery: discovery)
     }
 }
 
@@ -212,11 +362,21 @@ final class Service {
         }
         guard !Runtime.isolated else{throw URLError(.cancelled)}
         var req=request("ai-session-search")
+        // Expansion and ranking can each take 60 s. The worker stops at 150 s.
+        req.timeoutInterval=155
         req.httpMethod="POST"
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         req.httpBody=try JSONSerialization.data(withJSONObject:["query":query,"mode":mode==3 ? "deep":"fast"])
         let (bytes,res)=try await client.data(for:req)
-        guard (res as? HTTPURLResponse)?.statusCode==200,let data=try JSONSerialization.jsonObject(with:bytes) as? Object else{throw URLError(.badServerResponse)}
+        let object=try JSONSerialization.jsonObject(with:bytes) as? Object
+        guard (res as? HTTPURLResponse)?.statusCode==200,let data=object,data["results"] is [Object] else {
+            switch (object?["error"] as? String) {
+            case "Worker busy": throw SearchFailure.busy
+            case "AI search needs a configured API key.": throw SearchFailure.key
+            case "Invalid search": throw SearchFailure.length
+            default: throw SearchFailure.unavailable
+            }
+        }
         return data
     }
     func notify(_ endpoint:String,_ object:Object) async throws {
@@ -262,13 +422,16 @@ final class Service {
 
     // Fetch a fresh revision for each action. Retry a conflict on the newer
     // document, applying only the requested boolean, never a stale board.
-    func change(_ change: Change) async throws {
+    func change(_ change: Change, registering project: Project? = nil) async throws {
         guard !Runtime.smoke else {throw URLError(.cancelled)}
         for _ in 0..<3 {
             let envelope = try await get("v1/core/state")
             guard var state = envelope["state"] as? Object, let rev = state["revision"] as? Int,
                   let token = envelope["writeToken"] as? String, !(envelope["degraded"] is Object), envelope["degraded"] as? Bool != true else {
                 throw URLError(.cannotWriteToFile)
+            }
+            if let project, let folder = project.discovery {
+                try folder.register(in: &state, sessions: project.sessions.map(\.id))
             }
             var req = request("v1/core/state")
             var payload: Object = ["mutationId": UUID().uuidString]
@@ -428,27 +591,76 @@ final class Service {
 @MainActor final class Model: ObservableObject {
     let api: Service
     init(api: Service) { self.api = api }
-    @Published var projects = [Project]()
+    #if LAB_TEST
+    var usingDemoRows = false
+    #endif
+    @Published var projects = [Project]() {
+        didSet { activityCounts = Self.tally(projects) }
+    }
+    private var activityCounts: [Activity:Int] = [:]
+    static func tally(_ projects: [Project]) -> [Activity:Int] {
+        var counts = [Activity:Int](), seen = Set<String>(), pins = Set<String>()
+        for project in projects where !project.deck {
+            for row in project.sessions {
+                if row.pinned && pins.insert(row.id).inserted { counts[.pinned,default:0] += 1 }
+                guard seen.insert(row.id).inserted else { continue }
+                if row.state=="unread" {counts[.completed,default:0] += 1}
+                if let kind = Activity(rawValue:row.state), kind != .pinned { counts[kind,default:0] += 1 }
+            }
+        }
+        return counts
+    }
+    func count(_ kind:Activity) -> Int { activityCounts[kind] ?? 0 }
+    @Published private(set) var codexWeekly: CodexWeekly?
     @Published var connection = "Connecting…"
     @Published var locked = false
     @Published var query = ""
+    @Published var browsingDevices = false
+    var cabinetOpen: Bool { browsingDevices || !searchTerm.isEmpty }
+    @Published var menuSpot: ChatSpotlight?
+    @Published var menuRevealed = Set<String>()
+    var lastMenuSpot: ChatSpotlight?
+    var menuPresented = false
+    var menuArrivals = Set<ChatPosition>()
+    var hasLoadedProjects = false
+    var quickFilter: QuickFind { QuickFind(query) }
+    func resetSearch() {
+        browsingDevices = false
+        if !query.isEmpty { query="" }
+    }
     @Published var undoID: String?
     @Published var error = ""
     var onStatus: () -> Void = {}
     var showBoard: () -> Void = {}
+    var showSessions: () -> Void = {}
     var onOpen: () -> Void = {}
     var close: () -> Void = {}
+    @Published var menuDot:DotPortrait?
+    func openMenuDot(){
+        if openChat(URL(string:"codex://dots")!) {close()}
+        else {error="Couldn’t open Dot"}
+    }
     var fullBoard=false
     private(set) var index: MenuIndex?
+    private var boardBaseline: String?
+    private var storedRows=[String:MenuIndex.Row]()
     private(set) var snapshot: MenuState?
-    var expandedProjects = Set<String>()
+    // Menu collapse is independent of the board's stacked cards.
+    @Published var collapsedMenuProjects = Runtime.isolated ? Set<String>() :
+        Set(UserDefaults.standard.stringArray(forKey:"collapsedMenuProjects") ?? []) {
+        didSet {
+            if !Runtime.isolated && oldValue != collapsedMenuProjects {
+                UserDefaults.standard.set(collapsedMenuProjects.sorted(),forKey:"collapsedMenuProjects")
+            }
+        }
+    }
+    var onMenuChatOpen: () -> Void = {}
     var menuOffset: CGFloat = 0
     // Bridge the drop and the next authoritative read without flashing the old order.
     @Published private(set) var pendingFocus: [Project]?
     private var placementSaved = false
     private var busy = false
     private var pending = false
-    private var needsSessions = false
     private var streams = Set<String>()
     private var scheduled: Task<Void,Never>?
     private var retryRefresh: Task<Void,Never>?
@@ -463,14 +675,13 @@ final class Service {
                         self.onStatus()
                     } else {
                         self.streams.insert(path)
-                        self.refresh(sessions: event != "state")
+                        self.refresh()
                     }
                 }
             }
         }
     }
 
-    @Published private(set) var codexWeekly: CodexWeekly?
     enum RefreshFeedback {
         case idle, loading, updated, localOnly, failed
         var display: (icon:String, title:String) {
@@ -484,6 +695,7 @@ final class Service {
         }
     }
     @Published private(set) var feedback = RefreshFeedback.idle
+    var refreshButton: RefreshFeedback { feedback == .localOnly ? .updated : feedback }
     private var manualPending = false
     private var feedbackTask: Task<Void,Never>?
     func manualRefresh() {
@@ -501,15 +713,15 @@ final class Service {
                 try Task.checkCancellation()
                 self?.feedback = result
                 self?.onStatus()
-                try await Task.sleep(for:.milliseconds(result == .updated ? 1500 : 2800))
+                try await Task.sleep(for:.milliseconds(result == .failed ? 2800 : 500))
                 self?.feedback = .idle
                 self?.onStatus()
             } catch { return }
         }
     }
 
-    func refresh(sessions: Bool = true) {
-        needsSessions = needsSessions || sessions
+    // ForegroundReader also calls refresh(sessions: false). Both paths now use atomic deltas.
+    func refresh(sessions _: Bool = true) {
         pending = true
         guard !busy, scheduled == nil else { return }
         scheduled = Task {
@@ -518,21 +730,55 @@ final class Service {
             busy = true
             while pending {
                 pending = false
+                // A click during an automatic fetch belongs to the next full read.
                 let manualStart = manualPending ? ContinuousClock.now : nil
                 manualPending = false
                 let finishPlacement = placementSaved
-                let full = needsSessions || index == nil
-                needsSessions = false
                 do {
-                    if full { index = try await api.decode(fullBoard ? "codex-sessions":"codex-sessions?view=menu", as: MenuIndex.self) }
-                    let result = try await api.decode("v1/core/state", as: MenuState.Envelope.self)
+                    let state: MenuState
+                    // Both surfaces consume the same atomic state and thread delta.
+                    do {
+                        let since = manualStart == nil ? boardBaseline ?? "" : ""
+                        let update = try await api.decode("codex-sessions?view=native&since=" + since, as: BoardUpdate.self)
+                        var fresh = update.index
+                        if update.delta {
+                            guard !since.isEmpty, index != nil, snapshot != nil else {
+                                boardBaseline = nil
+                                throw URLError(.cannotParseResponse)
+                            }
+                            // History-only rows belong to the local overlay, not the service baseline.
+                            for id in storedRows.keys { index?.rows.removeValue(forKey: id) }
+                            for id in update.removed { index?.rows.removeValue(forKey: id) }
+                            index?.rows.merge(fresh.rows) { _, changed in changed }
+                            fresh.rows = index!.rows
+                        }
+                        index = fresh
+                        boardBaseline = update.baseline
+                        if let received = update.state { state = received }
+                        else if update.delta, let snapshot { state = snapshot }
+                        else { state = try await api.decode("v1/core/state", as: MenuState.Envelope.self).state }
+                    }
+                    let chosen=state.overview.selectedThreads ?? [:]
+                    let missing=Set(chosen.values.joined()).filter{index?.rows[$0]==nil}
+                    storedRows=storedRows.filter{missing.contains($0.key)}
+                    if !missing.isEmpty {
+                        let unknown=missing.subtracting(storedRows.keys)
+                        if !unknown.isEmpty {
+                            let stored=await Task.detached {SessionHistory.stored(unknown)}.value
+                            storedRows.merge(stored){_,new in new}
+                        }
+                        index?.rows.merge(storedRows){live,_ in live}
+                    }
                     guard let index else { throw URLError(.cannotParseResponse) }
                     if codexWeekly != index.codexWeekly { codexWeekly = index.codexWeekly }
-                    snapshot = result.state
-                    let board = Board.parse(result.state, index)
+                    snapshot = state
+                    let board = Board.parse(state, index)
                     if projects != board.projects {
-                        projects = board.projects
-                        expandedProjects.formIntersection(projects.lazy.filter { !$0.deck }.map(\.id))
+                        #if LAB_TEST
+                        if !usingDemoRows { acceptProjects(board.projects) }
+                        #else
+                        acceptProjects(board.projects)
+                        #endif
                     }
                     let next = streams.count == 2 ? board.remote : "Reconnecting…"
                     if connection != next { connection = next }
@@ -545,7 +791,7 @@ final class Service {
                 } catch {
                     if let manualStart { finishRefresh(.failed, started: manualStart) }
                     connection = "Offline"
-                    needsSessions = needsSessions || full
+                    boardBaseline = nil
                     if retryRefresh == nil {
                         let delay = retryDelay
                         retryDelay = min(30, retryDelay * 2)
@@ -569,24 +815,19 @@ final class Service {
     var focus: [Project] { projects.filter { !$0.deck } }
     var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var searchResults: [Project] {
-        let term = searchTerm
-        return term.isEmpty ? [] : projects.compactMap { $0.matching(term) }
-    }
-    var activeSignals: [Int] {
-        var seen = Set<String>()
-        var counts = [0,0,0]
-        for project in projects where !project.deck {
-            for row in project.sessions where seen.insert(row.id).inserted {
-                switch row.state {
-                case "running": counts[0] += 1
-                case "waiting": counts[1] += 1
-                case "unread": counts[2] += 1
-                default: break
-                }
+        let find = quickFilter
+        if find.activity != nil {
+            var seen=Set<String>()
+            return projects.compactMap { project -> Project? in
+                guard let matched=project.matching(find) else{return nil}
+                let rows=matched.sessions.filter{seen.insert($0.id).inserted}
+                guard !rows.isEmpty else{return nil}
+                return Project(id:project.id,name:project.name,deck:false,sessions:rows,rank:project.rank,device:project.device,discovery:project.discovery)
             }
         }
-        return counts
+        return find.terms.isEmpty ? (browsingDevices ? projects : []) : projects.compactMap { $0.matching(find) }
     }
+    var activeSignals: [Int] { [count(.running),count(.waiting),count(.unread)] }
 
     @discardableResult
     func moveProject(_ id: String, toDeck: Bool) -> Bool {
@@ -606,16 +847,60 @@ final class Service {
         apply(.moveProject(id, toDeck: false, placement: position))
     }
 
-    func apply(_ action: Change) {
-        let originalQuery = query
+    func placeChat(_ source: ChatPosition, in destination: String, before: String?, onFailure: (() -> Void)? = nil) {
+        guard focus.contains(where: { $0.id == source.project && $0.sessions.contains(where: { $0.id == source.chat }) }),
+              focus.contains(where: { $0.id == destination }) else { return }
+        if source.project == destination {
+            guard let i = projects.firstIndex(where: { $0.id == destination }),
+                  let old = projects[i].sessions.firstIndex(where: { $0.id == source.chat }),
+                  before != source.chat else { return }
+            let previous = projects[i].sessions
+            var rows = previous
+            let moved = rows.remove(at:old)
+            let next = before.flatMap { id in rows.firstIndex(where: { $0.id == id }) } ?? rows.count
+            rows.insert(moved,at:next)
+            guard rows != previous else { return }
+            projects[i].sessions = rows
+            Task {
+                do {
+                    try await api.change(.linkRow(destination,source.chat,before))
+                    error = ""
+                } catch {
+                    if let current = projects.firstIndex(where: { $0.id == destination }), projects[current].sessions == rows {
+                        projects[current].sessions = previous
+                    }
+                    if let onFailure { onFailure() } else { self.error = "Couldn’t save. Try again."; onStatus() }
+                }
+                refresh()
+            }
+            return
+        }
         Task {
             do {
-                try await api.change(action)
+                try await api.change(.moveRow(source.chat,source.project,destination))
+                if let before, before != source.chat {
+                    try await api.change(.linkRow(destination,source.chat,before))
+                }
+            } catch {
+                if let onFailure { onFailure() }
+                else { self.error = "Couldn’t move chat. Try again."; onStatus() }
+            }
+            refresh()
+        }
+    }
+
+    func apply(_ action: Change) {
+        let originalQuery = query
+        var registration: Project?
+        if case let .moveProject(id, _, _) = action { registration = projects.first { $0.id == id } }
+        Task {
+            do {
+                try await api.change(action, registering: registration)
                 error = ""
                 if case .moveProject(_, _, .some) = action { placementSaved = true }
-                if case .moveProject = action, query == originalQuery { query = "" }
+                if case .moveProject = action, query == originalQuery { resetSearch() }
                 if case let .hide(id, hidden) = action { undoID = hidden ? id : nil }
-                refresh(sessions: false)
+                refresh()
             } catch {
                 if case .moveProject(_, _, .some) = action { pendingFocus = nil }
                 self.error = "Couldn’t save. Try again."
@@ -674,14 +959,14 @@ final class Service {
         }
     }
 
-    func open(_ session: Session) {
+    func open(_ session: Session, fromMenu: Bool = false) {
         guard let link = session.link, openChat(link) else {
-            error = "Couldn’t open Codex"
+            error = "Couldn’t open this chat"
             return
         }
         if let since = session.unreadSince {
             apply(.read(session.id, session.completed, expectedSince: since))
         }
-        onOpen()
+        if fromMenu { onMenuChatOpen() } else { onOpen() }
     }
 }

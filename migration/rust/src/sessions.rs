@@ -141,7 +141,7 @@ fn verify(r: &V, resume: bool, history: bool) -> Result<()> {
         },
         params,
     )?;
-    if !valid(&t["thread"], r) {
+    if !valid(&t["thread"], r) || (history && t["thread"]["historyMode"] != "paginated") {
         return Err("Saved project mismatch".into());
     }
     Ok(())
@@ -183,7 +183,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
     }
     r["phase"] = json!("starting");
     save(path, r)?;
-    let t=&c.call("thread/start",json!({"cwd":r["root"],"projectId":projects[0]["id"],"ephemeral":false,"historyMode":"legacy"}))?["thread"];
+    let t=&c.call("thread/start",json!({"cwd":r["root"],"projectId":projects[0]["id"],"ephemeral":false,"historyMode":"paginated"}))?["thread"];
     if !t["id"].as_str().is_some_and(uuid) {
         return Err("Missing identity".into());
     }
@@ -191,7 +191,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
     r["projectId"] = projects[0]["id"].clone();
     r["phase"] = json!("created");
     save(path, r)?;
-    if !valid(t, r) {
+    if !valid(t, r) || t["historyMode"] != "paginated" {
         return Err("Wrong workspace".into());
     }
     c.call(
@@ -199,7 +199,7 @@ fn create(path: &Path, r: &mut V) -> Result<()> {
         json!({"threadId":r["threadId"],"name":r["provisionalName"]}),
     )?;
     let t = &c.call("thread/read", json!({"threadId":r["threadId"]}))?["thread"];
-    if !valid(t, r) {
+    if !valid(t, r) || t["historyMode"] != "paginated" {
         return Err("Wrong persisted workspace".into());
     }
     let file = Path::new(t["path"].as_str().ok_or("No rollout")?);

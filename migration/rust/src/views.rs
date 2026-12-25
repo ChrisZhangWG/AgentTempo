@@ -187,12 +187,16 @@ pub fn merge(
         .filter(|t| !internal(t))
         .collect::<Vec<_>>();
     threads.sort_by_key(|t| std::cmp::Reverse((t["recencyAt"].as_i64().unwrap_or(0), evidence(t))));
+    let retained: HashSet<_> = retain.iter().map(String::as_str).collect();
+    let remote_ids: HashSet<_> = rows(&remote["threads"])
+        .filter_map(|t| t["id"].as_str())
+        .collect();
     let mut out: Vec<_> = threads
         .into_iter()
         .enumerate()
         .filter(|(i, t)| {
-            (*i < 100 || retain.iter().any(|id| t["id"] == *id))
-                && !rows(&remote["threads"]).any(|r| r["id"] == t["id"])
+            let id = t["id"].as_str().unwrap_or_default();
+            (*i < 100 || retained.contains(id)) && !remote_ids.contains(id)
         })
         .map(|(_, v)| v)
         .collect();
@@ -261,4 +265,118 @@ pub fn menu(snapshot: &V) -> V {
         })
         .collect::<Vec<_>>();
     json!({"codexWeekly":snapshot["codexWeekly"],"threads":threads,"sources":{"remote":snapshot["sources"]["remote"]}})
+}
+
+// One bounded baseline of fingerprints, never a second copy of chat text.
+// Missing or stale baselines (including restarts) produce a complete snapshot.
+#[derive(Default)]
+pub struct BoardDelta {
+    token: String,
+    rows: HashMap<String, [u8; 32]>,
+    state: [u8; 32],
+}
+
+impl BoardDelta {
+    pub fn response(&mut self, since: &str, mut snap: V, state: V, bytes: &[u8]) -> V {
+        use sha2::{Digest, Sha256};
+        let delta = !since.is_empty() && since == self.token;
+        let state_hash: [u8; 32] = Sha256::digest(bytes).into();
+        let mut next = HashMap::new();
+        let mut changes = Vec::new();
+        let mut token = Sha256::new();
+        token.update(state_hash);
+        let mut buffer = Vec::new();
+        for mut row in snap["threads"].take().as_array_mut().unwrap().drain(..) {
+            let Some(fields) = row.as_object_mut() else {
+                continue;
+            };
+            fields.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "id" | "name"
+                        | "currentTask"
+                        | "state"
+                        | "hostId"
+                        | "cwd"
+                        | "projectId"
+                        | "latestTaskCompletedAt"
+                        | "latestMessageAt"
+                        | "nativeActivityAt"
+                        | "recencyAt"
+                )
+            });
+            let Some(id) = row["id"].as_str() else {
+                continue;
+            };
+            buffer.clear();
+            serde_json::to_writer(&mut buffer, &row).unwrap();
+            let hash: [u8; 32] = Sha256::digest(&buffer).into();
+            token.update(hash);
+            next.insert(id.to_owned(), hash);
+            if !delta || self.rows.get(id) != Some(&hash) {
+                changes.push(row)
+            }
+        }
+        let removed: Vec<_> = if delta {
+            self.rows
+                .keys()
+                .filter(|id| !next.contains_key(*id))
+                .collect()
+        } else {
+            vec![]
+        };
+        let key = format!("{:x}", token.finalize());
+        let mut result = json!({"codexWeekly":snap["codexWeekly"],"baseline":key,"delta":delta,"removed":removed,
+            "sources":{"remote":snap["sources"]["remote"]}});
+        result["folders"] = V::Array(
+            rows(&snap["projects"])
+                .filter(|p| {
+                    p["discovered"] == true
+                        || (p["hostId"].is_null()
+                            && p["id"].is_string()
+                            && p["root"]
+                                .as_str()
+                                .is_some_and(|path| path.starts_with('/') && path != "/"))
+                })
+                .cloned()
+                .collect(),
+        );
+        result["threads"] = V::Array(changes);
+        if !delta || self.state != state_hash {
+            // Only the native model reads this payload. Full state, tokens
+            // and revision-guarded writes remain on the existing endpoint.
+            let mut state = state;
+            if let Some(map) = state.as_object_mut() {
+                map.retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "attention"
+                            | "workstreams"
+                            | "overview"
+                            | "memberships"
+                            | "timeline"
+                            | "notifications"
+                    )
+                });
+            }
+            if let Some(a) = state["attention"].as_object_mut() {
+                a.retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "archivedThreads" | "unreadSince" | "completionCursors"
+                    )
+                });
+            }
+            result["state"] = state
+        }
+        self.state = state_hash;
+        if next.len() <= 10000 {
+            self.rows = next;
+            self.token = key
+        } else {
+            self.rows.clear();
+            self.token.clear()
+        }
+        result
+    }
 }

@@ -116,10 +116,46 @@ fn map_row(row: &V, projects: &[V], state: &V, now: i64) -> Option<V> {
 #[derive(Default)]
 pub struct Catalog {
     last: HashMap<String, Vec<V>>,
+    folders: HashMap<String, Vec<V>>,
 }
 impl Catalog {
     pub fn merge(&mut self, state: &V, updates: &V) -> V {
-        let projects = projects(state);
+        let mut projects = projects(state);
+        // Only expose registered children of an already configured SSH root.
+        // A stable host-qualified ID keeps equal names on different machines apart.
+        let mut roots: HashSet<_> = projects
+            .iter()
+            .map(|p| string(p, "root").to_owned())
+            .collect();
+        let mut children = Vec::new();
+        for parent in &projects {
+            let host = string(parent, "hostId");
+            if let Some(list) = updates[host]["folders"].as_array() {
+                self.folders.insert(host.to_owned(), list.clone());
+            }
+            let prefix = norm(string(parent, "remotePath")).to_lowercase() + "/";
+            for folder in self.folders.get(host).into_iter().flatten() {
+                let path = norm(string(folder, "path"));
+                let lower = path.to_lowercase();
+                let Some(relative) = lower.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if relative.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                    continue;
+                }
+                let root = format!("{}/{}", string(parent, "root"), relative);
+                if !roots.insert(root.clone()) {
+                    continue;
+                }
+                use sha2::{Digest, Sha256};
+                let id = format!("ssh-folder-{:x}", Sha256::digest(root.as_bytes()));
+                children.push(
+                    json!({"id":id,"hostId":host,"name":folder["name"],"remotePath":path,
+                    "root":root,"roots":[root],"discovered":true}),
+                );
+            }
+        }
+        projects.extend(children);
         let mut hosts = HashSet::new();
         let mut threads = vec![];
         let mut sources = vec![];
@@ -139,8 +175,9 @@ impl Catalog {
                 .cloned()
                 .collect::<Vec<_>>();
             let update = &updates[host];
-            let ok = update.is_array();
-            if let Some(rows) = update.as_array() {
+            let rows = update.as_array().or_else(|| update["threads"].as_array());
+            let ok = rows.is_some();
+            if let Some(rows) = rows {
                 self.last.insert(host.into(), rows.clone());
             }
             let error = update.as_str().unwrap_or("offline");
@@ -164,6 +201,7 @@ impl Catalog {
             }
             sources.push(source)
         }
+        self.folders.retain(|h, _| hosts.contains(h.as_str()));
         self.last.retain(|h, _| hosts.contains(h.as_str()));
         json!({"projects":projects,"threads":threads,"sources":sources})
     }
@@ -253,4 +291,27 @@ pub fn supervise(state: V) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_children_stay_in_scope_and_survive_disconnect() {
+        let mut catalog = Catalog::default();
+        let state =
+            json!({"remote-projects":[{"hostId":"win","id":"parent","remotePath":"D:/work"}]});
+        let updates = json!({"win":{"folders":[
+            {"name":"Paper","path":"D:/WORK/Paper"},
+            {"name":"Other","path":"D:/working/Other"},
+            {"name":"Escape","path":"D:/work/../private"}
+        ],"threads":[{"id":"a","cwd":"d:/work/paper/code","events":[]}]}});
+        let first = catalog.merge(&state, &updates);
+        assert_eq!(first["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(first["threads"][0]["projectId"], first["projects"][1]["id"]);
+        let last = catalog.merge(&state, &json!({"win":"offline"}));
+        assert_eq!(last["projects"], first["projects"]);
+        assert_eq!(last["threads"][0]["remoteOffline"], true);
+    }
 }

@@ -8,8 +8,8 @@ import WebKit
             case "board":show();print("RESULT ok")
             case "close":window?.close();print("RESULT ok")
             case "refresh":model.refresh();print("RESULT ok")
-            case "reader":
-                openReader()
+            case "reader","read","write":
+                if cmd=="reader"{openReader()} else {canvas?.activate(cmd=="write" ? .writer:.reader)}
                 for _ in 0..<150 {
                     if readerHost?.ready==true{break}
                     try? await Task.sleep(for:.milliseconds(55))

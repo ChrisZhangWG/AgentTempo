@@ -1,7 +1,9 @@
 "use client";
 
+import { WriteEditor } from "./write-editor";
+import type { EditorView } from "@codemirror/view";
 import { store, native } from "../bridge";
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { resolveAnnotationEscape } from "./annotation-escape";
 import { orderMarksByPosition } from "./mark-order";
 import { useAnnotationPosition } from "./use-annotation-position";
@@ -121,7 +123,8 @@ export default function Home() {
   const [hydrated, setHydrated] = useState(false);
   const [pasteFeedback, setPasteFeedback] = useState("");
   const pasteButtonRef = useRef<HTMLButtonElement>(null);
-  const writingTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const [sourceMode,setSourceMode]=useState(false);
+  const writerRef = useRef<EditorView>(null);
   const readerRef = useRef<HTMLElement>(null);
   const readingCursorRef = useRef<{ paragraphIndex: number; offset: number } | null>(null);
   const speech = useSpeechReading();
@@ -169,9 +172,12 @@ export default function Home() {
       }
     }
 
-    try { const old=JSON.parse(store.getItem("still-reader-widths")||"null")
-      if(old&&[old.read,old.write].every(w=>w>=40&&w<=92))setWidths(old)
-    }catch{}
+    // Keep legacy percentages intact for rollback. Null follows the viewport and text size.
+    try {
+      const saved=JSON.parse(store.getItem("still-reader-measures-v2") || "null")
+      const valid=(n:unknown)=>typeof n==="number" && n>0 && n<=92 ? n : null
+      setWidths({read:valid(saved?.read),write:valid(saved?.write)})
+    } catch {}
     setHydrated(true);
 
   }, []);
@@ -224,6 +230,31 @@ export default function Home() {
     speech.play(paragraphs, ranges, Boolean(selection));
     clearNativeSelection();
   }
+
+  // Put the temporary label outside reflowing text. Only a fresh click can
+  // show it; hiding it must never clear the playback position.
+  const cursorHintRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!readingCursor) return;
+    const marker = readerRef.current?.querySelector(".reading-cursor-marker");
+    const hint = cursorHintRef.current;
+    if (!marker || !hint) return;
+    const rect = marker.getBoundingClientRect();
+    const left = Math.max(6, Math.min(rect.left - 2, window.innerWidth - hint.offsetWidth - 6));
+    const above = rect.top - hint.offsetHeight - 3;
+    hint.style.left = left + "px";
+    hint.style.top = (above < 60 ? rect.bottom + 3 : above) + "px";
+    hint.style.visibility = "visible";
+    function hide() {
+      if (hint) hint.style.visibility = "hidden";
+      window.clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, hide, true);
+    }
+    const events = ["pointerdown", "scroll", "resize", "blur", "at-suspend", "keydown"];
+    const timer = window.setTimeout(hide, 1100);
+    for (const event of events) window.addEventListener(event, hide, true);
+    return hide;
+  }, [readingCursor]);
 
   function rememberReadingCursor(event: ReactMouseEvent<HTMLElement>) {
     if (event.detail !== 1 || !window.getSelection()?.isCollapsed) return;
@@ -321,7 +352,7 @@ export default function Home() {
     setAnnotationOpen(false); annotationOpenRef.current=false;
     setWritingFeedback("");
     requestAnimationFrame(() => {
-      (mode === "write" ? writingTextareaRef : pasteButtonRef).current?.focus();
+      (mode === "write" ? writerRef : pasteButtonRef).current?.focus();
     });
   }
 
@@ -331,7 +362,9 @@ export default function Home() {
     try {
       await native("copy", writingText);
     } catch {
-      writingTextareaRef.current?.select();
+      const view=writerRef.current;
+      view?.focus();
+      if(view)view.dispatch({selection:{anchor:0,head:view.state.doc.length}});
       if (!document.execCommand("copy")) {
         setWritingFeedback("Select the draft and copy it manually");
         return;
@@ -463,7 +496,7 @@ export default function Home() {
         else if (immersiveMode) updateImmersiveMode(false);
         return;
       }
-      if (event.target instanceof HTMLElement && event.target.closest("textarea, input, select")) return;
+      if (event.target instanceof HTMLElement && event.target.closest("textarea, input, select, [contenteditable]")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.toLowerCase() === "f" && event.shiftKey && !annotationOpen) {
         event.preventDefault();
@@ -733,7 +766,7 @@ export default function Home() {
   function editDocumentBlock(value: string) {
     setWritingText(value);
     navigate("write");
-    requestAnimationFrame(() => writingTextareaRef.current?.focus());
+    requestAnimationFrame(() => writerRef.current?.focus());
   }
 
   function handleNotesToggle(event: ReactMouseEvent<HTMLButtonElement>) {
@@ -796,6 +829,12 @@ export default function Home() {
       boundaries.add(style.end);
     });
 
+    // A cursor or sentence boundary inside a fraction must not duplicate it.
+    for (const style of block.styles) {
+      if (style.mathML) for (const point of boundaries) {
+        if (point > style.start && point < style.end) boundaries.delete(point);
+      }
+    }
     boundaries.add(rangeStart);
     boundaries.add(rangeEnd);
     const points = Array.from(boundaries)
@@ -822,7 +861,10 @@ export default function Home() {
       const linkStyle = activeStyles.find((style) => style.type === "link");
       const linkHref = safeLinkHref(linkStyle?.href);
       const className = `sentence ${sentenceIsDimmed && !isSpeaking && !inSpeechScope ? "is-dimmed" : ""} ${markClass(types)} ${isPendingAnnotation ? "pending-annotation-selection" : ""} ${inSpeechScope ? "speech-scope" : ""} ${isSpeaking ? "speech-current" : ""} ${inlineStyles.join(" ")}`;
-      const content = typesetReadingText(paragraph.slice(start, end));
+      const math = activeStyles.find(style => style.mathML);
+      const content = math?.mathML
+        ? <span dangerouslySetInnerHTML={{ __html: math.mathML }} />
+        : typesetReadingText(paragraph.slice(start, end));
       const cursorBefore = speech.status === "idle" && readingCursor?.paragraphIndex === paragraphIndex && readingCursor.offset === start;
       const cursorAfter = speech.status === "idle" && readingCursor?.paragraphIndex === paragraphIndex && readingCursor.offset === paragraph.length && end === paragraph.length;
       const cursorMarker = <span className="reading-cursor-marker" aria-label="Reading starts here" title="Reading starts here" />;
@@ -907,7 +949,10 @@ export default function Home() {
       const styles = block.styles.filter((style) => start >= style.start && end <= style.end);
       const link = styles.find((style) => style.type === "link");
       const className = styles.map((style) => `markdown-inline-${style.type}`).join(" ");
-      const content = typesetReadingText(block.text.slice(start, end));
+      const math = styles.find(style => style.mathML);
+      const content = math?.mathML
+        ? <span dangerouslySetInnerHTML={{ __html: math.mathML }} />
+        : typesetReadingText(block.text.slice(start, end));
       const key = `${start}-${end}`;
       const href = safeLinkHref(link?.href);
       return href
@@ -1150,31 +1195,63 @@ export default function Home() {
   const board = false
   const [undo,setUndo] = useState("")
   const [preview,setPreview] = useState(true)
-  const [widths,setWidths] = useState({read:78,write:78})
+  const [widths,setWidths] = useState<Record<WorkspaceMode,number|null>>({read:null,write:null})
+  const [viewport,setViewport]=useState(()=>window.innerWidth)
   const [resizing,setResizing] = useState(false)
   const pos=useRef({read:0,write:0,board:0})
-  const drag=useRef<any>(null)
+  const drag=useRef<{x:number,w:number,original:number|null,space:number}|null>(null)
   const rightPanel=notesOpen && workspaceMode==="read" && !board
   const writing=workspaceMode==="write"
-  const width=widths[workspaceMode]
-  function setWidth(w:number) {
-    const v=Math.max(40,Math.min(92,w))
+  const size=writing ? writerFontSize : fontSize
+  const autoWidth=Math.min(88,3400*size/Math.max(1,viewport))
+  const minWidth=Math.min(40,36000/Math.max(1,viewport))
+  const width=Math.max(minWidth,widths[workspaceMode] ?? autoWidth)
+  useLayoutEffect(()=>{
+    const resize=()=>setViewport(window.innerWidth)
+    let timeout=0
+    function scroll(event:Event){
+      const target=event.target
+      const el=target instanceof HTMLElement ? target : document.documentElement
+      if(el!==document.documentElement && !el.matches(".cm-scroller"))return
+      const root=document.documentElement
+      const height=el.clientHeight
+      const range=el.scrollHeight-height
+      const track=Math.max(0,window.innerHeight-98)
+      const thumb=Math.max(28,track*height/Math.max(1,el.scrollHeight))
+      const top=Math.max(0,Math.min(1,el.scrollTop/Math.max(1,range)))*(track-thumb)
+      root.style.setProperty("--scroll-thumb",range>0?thumb+"px":"0px")
+      root.style.setProperty("--scroll-offset",top+"px")
+      root.classList.add("reader-scrolling")
+      clearTimeout(timeout)
+      timeout=window.setTimeout(()=>document.documentElement.classList.remove("reader-scrolling"),650)
+    }
+    window.addEventListener("resize",resize)
+    window.addEventListener("scroll",scroll,true)
+    return ()=>{
+      window.removeEventListener("resize",resize)
+      window.removeEventListener("scroll",scroll,true)
+      clearTimeout(timeout)
+      document.documentElement.classList.remove("reader-scrolling")
+    }
+  },[])
+  function setWidth(w:number|null){
+    const v=w===null ? null : Math.max(minWidth,Math.min(92,w))
     setWidths(prev=>({...prev,[workspaceMode]:v}))
   }
   function cancelResize(cancel=false){
     if(!drag.current)return
-    if(cancel)setWidth(drag.current.w)
+    if(cancel)setWidth(drag.current.original)
     drag.current=null;setResizing(false)
   }
   function navigate(next:"board"|"read"|"write"){
     const before=board?"board":workspaceMode
     if(next===before)return
-    pos.current[before]=before==="write"?writingTextareaRef.current?.scrollTop||0:window.scrollY
+    pos.current[before]=before==="write"?writerRef.current?.scrollDOM.scrollTop||0:window.scrollY
     if(next==="board"){ speech.stop(); parent.dispatchEvent(new Event("at-board")); return }
     switchWorkspaceMode(next)
     setPendingSelection(null);setVoiceSettingsOpen(false);setControlsOpen(false)
     requestAnimationFrame(()=>{
-      if(next==="write" && writingTextareaRef.current)writingTextareaRef.current.scrollTop=pos.current.write
+      if(next==="write" && writerRef.current)writerRef.current.scrollDOM.scrollTop=pos.current.write
       window.scrollTo(0,next==="write"?0:pos.current[next])
     })
   }
@@ -1195,17 +1272,17 @@ export default function Home() {
     return ()=>{window.removeEventListener("keydown",keys,true);window.removeEventListener("blur",stop)}
   },[board,workspaceMode,voiceSettingsOpen,controlsOpen])
   useEffect(()=>{const timer=setTimeout(()=>setPreview(false),4400);return ()=>clearTimeout(timer)},[])
-  useEffect(()=>{if(hydrated)store.setItem('still-reader-widths',JSON.stringify(widths))},[widths,hydrated])
+  useEffect(()=>{if(hydrated&&!resizing)store.setItem('still-reader-measures-v2',JSON.stringify(widths))},[widths,hydrated,resizing])
   const themes=<div className="palette">{(["paper","linen","night"] as const).map((t,i)=><button key={t} title={t} aria-label={t+" theme"} aria-pressed={theme===t} onClick={()=>setTheme(t)}><Icon name={(["sun","leaf","moon"] as const)[i]}/></button>)}</div>
   return (
-    <main style={{"--span":width+"%"} as CSSProperties} className={`reader-shell theme-${board?'night':theme} font-${fontStyle} workspace-${board?'board':workspaceMode} ${rightPanel?'with-notes':''} ${pendingSelection?'has-selection':''} ${immersiveMode?'immersed':''} ${resizing?'sizing':''}`}>
+    <main style={{"--span":(rightPanel && widths.read===null ? Math.min(88,3400*size/Math.max(1,viewport-Math.min(385,Math.max(315,viewport*.28)))) : width)+"%"} as CSSProperties} className={`reader-shell theme-${board?'night':theme} font-${fontStyle} workspace-${board?'board':workspaceMode} ${rightPanel?'with-notes':''} ${pendingSelection?'has-selection':''} ${immersiveMode?'immersed':''} ${resizing?'sizing':''}`}>
       <header className="chrome">
         <div className="brand"><span className="lights"/><b>AgentTempo</b><div className="routes">
           <button aria-pressed={board} onClick={()=>navigate("board")} title="Board · ⌘1"><Icon name="board"/>Board</button>
           <button aria-pressed={!board} onClick={()=>navigate(workspaceMode)} title="Reader · ⌘2"><Icon name="book"/>Reader</button>
         </div></div>
         <>
-        <nav className="modes">{(["read","write"] as const).map(m=><button key={m} aria-pressed={m===workspaceMode} onClick={()=>navigate(m)}><Icon name={m==="read"?"book":"pen"}/>{m==="read"?"Read":"Write"}</button>)}</nav>
+        <nav className="modes">{(["read","write"] as const).map(m=><button key={m} data-workspace={m} aria-pressed={m===workspaceMode} onClick={()=>navigate(m)}><Icon name={m==="read"?"book":"pen"}/>{m==="read"?"Read":"Write"}</button>)}</nav>
         <div className="actions">
           {writing?<><button onClick={()=>{setWritingText(undo);setUndo(writingText)}} disabled={!writingText&&!undo}>{undo?"Undo":"Clear"}</button>
           <button className="solid" onClick={copyWriting} disabled={!writingText.trim()}><Icon name="copy"/>{writingCopied?"Copied":"Copy prompt"}</button></>:<>
@@ -1222,14 +1299,17 @@ export default function Home() {
       </header>
       <>
       {immersiveMode&&<button aria-label="Exit immersive mode" className="exit" onClick={toggleImmersiveMode}><Icon name="exit"/></button>}
-      {[1,-1].map(side=><div key={side} role="slider" aria-label={side===1?"Right margin":"Left margin"} aria-valuenow={Math.round(width)} aria-valuemin={40} aria-valuemax={92} tabIndex={0} className={"grip "+(side===1?"east":"west")} title="Drag to adjust width · Double-click to reset"
-        onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);drag.current={x:e.clientX,w:width,space:(readerRef.current?.clientWidth ?? 0)/width*100||window.innerWidth};setResizing(true)}}
+      {[1,-1].map(side=><div key={side} role="slider" aria-label={side===1?"Right margin":"Left margin"} aria-valuenow={Math.round(width)} aria-valuemin={Math.round(minWidth)} aria-valuemax={92} tabIndex={0} className={"grip "+(side===1?"east":"west")} aria-valuetext={(widths[workspaceMode]===null?"Auto · ":"")+Math.round(width)+"%"} aria-description="Drag or use arrow keys. Double-click or press Home for automatic width."
+        onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);drag.current={x:e.clientX,w:width,original:widths[workspaceMode],space:window.innerWidth};setResizing(true)}}
         onPointerMove={e=>{if(drag.current)setWidth(drag.current.w+side*(e.clientX-drag.current.x)*200/drag.current.space)}}
-        onDoubleClick={()=>setWidth(78)} onPointerUp={()=>cancelResize()} onPointerCancel={()=>cancelResize(true)} onLostPointerCapture={()=>cancelResize()}
-        onKeyDown={e=>{if(["ArrowLeft","ArrowRight","Home"].includes(e.key)){e.preventDefault();setWidth(e.key==="Home"?78:width+side*(e.key==="ArrowRight"?2:-2))}}}/>)}
+        onDoubleClick={()=>setWidth(null)} onPointerUp={()=>cancelResize()} onPointerCancel={()=>cancelResize(true)} onLostPointerCapture={()=>cancelResize()}
+        onKeyDown={e=>{if(["ArrowLeft","ArrowRight","Home"].includes(e.key)){e.preventDefault();setWidth(e.key==="Home"?null:width+side*(e.key==="ArrowRight"?2:-2))}}}/>)}
       {resizing&&<output className="percent">{Math.round(width)}%</output>}
       {(copied||pasteFeedback)&&<div role="status" className="toast">{copied?"Annotations copied":pasteFeedback}</div>}
       {workspaceMode === "read" && <>
+      {speech.status === "idle" && !pendingSelection && (
+        <span className="reading-cursor-hint" ref={cursorHintRef} aria-hidden="true">Listen from here</span>
+      )}
       <article
         ref={readerRef}
         className="reading-column"
@@ -1245,24 +1325,12 @@ export default function Home() {
       </>}
 
       {workspaceMode === "write" && <section className="writing-column" style={{ "--writer-size": `${writerFontSize}px` } as React.CSSProperties} aria-label="Prompt writing workspace">
-        <textarea
-          ref={writingTextareaRef}
-          className="writing-textarea"
-          lang="en"
-          value={writingText}
-          onChange={(event) => {setUndo("");setWritingText(event.target.value)}}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-              event.preventDefault();
-              void copyWriting();
-            }
-          }}
-          placeholder={"Start with the context.\n\nDescribe your goal, constraints, and the result you need."}
-          aria-label="Prompt draft"
-          spellCheck
-        />
+        <WriteEditor source={sourceMode} editor={writerRef} value={writingText} copy={copyWriting}
+          change={value=>{setUndo("");setWritingText(value)}}/>
         <footer className="writing-footer">
-          <span className="writing-count">{writingWords} words · {writingCharacters} characters</span>
+          <div className="draft-options"><button className="md-source" type="button" aria-pressed={sourceMode}
+            title="Show Markdown source" onClick={()=>{setSourceMode(!sourceMode);writerRef.current?.focus()}}>Source</button>
+          <span className="writing-count">{writingWords} words · {writingCharacters} characters</span></div>
           <div className="writing-size-controls" role="group" aria-label="Writing text size">
             <button type="button" onClick={() => setWriterFontSize((size) => Math.max(14, size - 1))} disabled={writerFontSize <= 14} aria-label="Decrease writing text size">A−</button>
             <span aria-live="polite">{writerFontSize} px</span>
@@ -1465,14 +1533,6 @@ export default function Home() {
               </button>
             ))}
           </div>}
-
-          {workspaceMode === "read" && <span className="dock-divider" />}
-          <select className="font-toggle" aria-label="Font" value={fontStyle} onChange={(event) => setFontStyle(event.target.value as FontStyle)}>
-            <option value="serif">Serif</option>
-            <option value="sans">Sans</option>
-            <option value="georgia">Georgia</option>
-            <option value="dejavu">DejaVu Serif</option>
-          </select>
 
         </div>
         <div className="quick-size-controls" aria-label="Text size">

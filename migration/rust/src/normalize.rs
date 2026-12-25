@@ -57,7 +57,7 @@ fn map(v: &V, key: &str) -> V {
             "sessionSortByWorkstream" if x == "custom" && k.encode_utf16().count() <= 300 => {
                 x.clone()
             }
-            "unreadSince" | "completionCursors" => {
+            "unreadSince" | "completionCursors" | "activationCursors" => {
                 if let Some(n) = number(x).filter(|n| *n > 0.) {
                     if n.fract() == 0. && n < 9.01e15 {
                         json!(n as u64)
@@ -137,6 +137,7 @@ pub fn state(s: &V) -> V {
             &[
                 "unreadSince",
                 "completionCursors",
+                "activationCursors",
                 "hiddenThreads",
                 "archivedThreads",
             ][..],
@@ -157,7 +158,10 @@ pub fn state(s: &V) -> V {
             let v = map(&s[section][key], key);
             if !matches!(
                 key,
-                "pinnedSessionKeys" | "archivedThreads" | "sessionSortByWorkstream"
+                "pinnedSessionKeys"
+                    | "archivedThreads"
+                    | "activationCursors"
+                    | "sessionSortByWorkstream"
             ) || v.as_object().is_some_and(|m| !m.is_empty())
             {
                 out[section][key] = v

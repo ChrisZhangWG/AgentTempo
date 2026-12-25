@@ -6,7 +6,13 @@ import WebKit
     let bridge:ReaderBridge
     weak var desktop:Desktop?
     var bar=NSSize.zero,controls=[NSRect]()
-    var ready=false
+    var pendingMode:ReaderMode?
+    var ready=false {didSet{applyMode()}}
+    func applyMode(){
+        guard ready,let mode=pendingMode else{return}
+        pendingMode=nil
+        web.evaluateJavaScript("window.selectWorkspace('\(mode.rawValue)')")
+    }
     var crashed=false
     init(_ owner:Desktop,canvas:BoardCanvas){
         desktop=owner
@@ -51,15 +57,17 @@ import WebKit
         web.navigationDelegate=nil;web.stopLoading();web.removeFromSuperview()
     }
 }
+enum ReaderMode:String {case read,write}
 extension Desktop {
-    func openReader(){
+    func openReader(_ mode:ReaderMode?=nil){
         if window==nil {show()}
         guard let canvas,let window,window.attachedSheet==nil else{return}
         if readerHost?.crashed==true {readerHost?.dispose();readerHost=nil}
         if canvas.searching || canvas.detail != nil || canvas.drag != nil {canvas.cancel()}
         if readerHost==nil {readerHost=ReaderHost(self,canvas:canvas)}
+        if let mode {readerHost?.pendingMode=mode;readerHost?.applyMode()}
         canvas.reading=true
-        canvas.timer?.invalidate();canvas.timer=nil
+        canvas.clearSpinners()
         readerHost?.web.isHidden=false
         window.makeFirstResponder(readerHost?.web)
     }
@@ -104,7 +112,7 @@ final class WorkspaceWindow:NSWindow {
             originalFrame=frame
             orderOut(nil)
             reader?.web.removeFromSuperview()
-            board.timer?.invalidate()
+            board.clearSpinners()
             board.transition?.invalidate()
             minSize = .zero
             // Match the tested pixel size on both 1x and Retina displays.

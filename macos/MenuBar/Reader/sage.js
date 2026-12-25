@@ -13,7 +13,7 @@ function clear(){
 function render(){
  frame=0
  const t=document.activeElement,s=getSelection(),write=t?.matches('.writing-textarea')
- let root=write?t:s?.anchorNode?.parentElement?.closest('.reading-column')
+ let root=write?t:s?.anchorNode?.parentElement?.closest('.reading-column,.cm-scroller')
  if(!root||!root.isConnected||matchMedia('(forced-colors: active)').matches||
  (write?t.selectionStart===t.selectionEnd:(!s.rangeCount||s.isCollapsed||!root.contains(s.focusNode))))return clear()
  if(active!==root){clear();active=root;resize.observe(root);root.parentElement.append(layer)}
@@ -45,10 +45,23 @@ function render(){
   if(last&&Math.abs(last.y-y)<h*.3){last.l=Math.min(l,last.l);last.r=Math.max(x,last.r)}
   else rows.push({l,r:x,y,t:y-h/2,b:y+h/2})
  }
- const scale=devicePixelRatio,w=innerWidth,h=bottom-top
- layer.style.cssText='pointer-events:none;position:fixed;left:0;z-index:1;top:'+top+'px;width:'+w+'px;height:'+h+'px'
- layer.width=Math.ceil(w*scale);layer.height=Math.ceil(h*scale)
- let c=layer.getContext('2d');c.scale(scale,scale);c.translate(0,-top)
+ // Keep the backing store proportional to the visible selection, including antialiasing.
+ if(!rows.length)return clear()
+ let left=innerWidth,right=0,upper=bottom,lower=top
+ for(const row of rows){
+  left=Math.min(left,row.l);right=Math.max(right,row.r)
+  upper=Math.min(upper,row.t);lower=Math.max(lower,row.b)
+ }
+ left=Math.max(0,Math.floor(left)-1);upper=Math.max(top,Math.floor(upper)-1)
+ const scale=devicePixelRatio,w=Math.min(innerWidth,Math.ceil(right)+1)-left,h=Math.min(bottom,Math.ceil(lower)+1)-upper
+ if(w<=0||h<=0)return clear()
+ layer.style.cssText='pointer-events:none;position:fixed;left:'+left+'px;z-index:1;top:'+upper+'px;width:'+w+'px;height:'+h+'px'
+ const width=Math.ceil(w*scale),height=Math.ceil(h*scale)
+ if(layer.width!==width)layer.width=width
+ if(layer.height!==height)layer.height=height
+ const c=layer.getContext('2d')
+ c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,width,height)
+ c.scale(scale,scale);c.translate(-left,-upper)
  c.fillStyle=root.closest('.theme-dark,.theme-night')?'#435c50':'#B9CDBF'
  function draw(group){
   const pts=[]
@@ -75,5 +88,5 @@ function render(){
 for(let name of ['selectionchange','select','input','focusin','focusout','pointerup','keyup','resize','scroll'])window.addEventListener(name,()=>{if(active||!['scroll','resize'].includes(name))update()},true)
 new MutationObserver(entries=>{if(active&&entries.some(e=>e.target!==layer))update()}).observe(document.querySelector('#root'),{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']})
 document.fonts.addEventListener('loadingdone',update)
-})()
 window.addEventListener("sage-clear",()=>{if(frame)cancelAnimationFrame(frame); frame=0;clear()})
+})()

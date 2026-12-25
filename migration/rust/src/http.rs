@@ -121,6 +121,7 @@ pub fn serve(dir: &Path) -> Result<()> {
             }
         });
     }
+    let mut board_cache = crate::views::BoardDelta::default();
     let mut menu_cache: Option<(_, std::time::Instant, String)> = None;
     for mut r in server.incoming_requests() {
         let origin = head(&r, "Origin");
@@ -309,6 +310,17 @@ pub fn serve(dir: &Path) -> Result<()> {
                 "/api/codex-sessions" | "/api/v1/core/views/focus" => {
                     if prod {
                         let _ = trim.try_send(());
+                    }
+                    if path == "/api/codex-sessions" && query.starts_with("view=native&since=") {
+                        let since = query.trim_start_matches("view=native&since=");
+                        match store::read(&root).and_then(|(bytes, state)| {
+                            let snap = live.snapshot(&state, &[])?;
+                            Ok(board_cache.response(since, snap, state, &bytes))
+                        }) {
+                            Ok(data) => reply(r, 200, data),
+                            Err(_) => reply(r, 503, json!({"error":"Snapshot unavailable"})),
+                        }
+                        continue;
                     }
                     if path == "/api/codex-sessions" && query == "view=menu" {
                         let version = live.version();
